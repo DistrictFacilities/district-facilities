@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2226">
+<title>Setup · District Facilities</title>
+<link rel="icon" href="logo-dark.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="back" href="index.html" aria-label="Back to walkthrough">‹</a>
+  <div class="title"><b>Setup</b><span>Buildings, rooms, equipment and schedules</span></div>
+  <div class="top-actions"><a class="top-btn gold" href="board.html">Board</a></div>
+</header>
+<main class="wrap" id="main"><div class="loading">Loading…</div></main>
+<div class="bottom save-bar hidden" id="saveBar"><div class="inner">
+  <div class="msg">Unsaved changes</div>
+  <button class="btn" id="discardBtn" style="flex:0 0 auto">Discard</button>
+  <button class="btn btn-gold" id="saveBtn" style="flex:0 0 auto">Save</button>
+</div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="seed.js"></script>
+<script>
+(function () {
+  'use strict';
+  var A = App, h = A.h, fill = A.fill;
+  var C = null;            // working copy of the setup
+  var version = 0, dirty = false, tab = 'locations', bIdx = 0;
+  var open = {};           // expanded room/asset ids
+  var stateIds = {};       // task ids that have history (warn before deleting)
+
+  function uid(p) { return p + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 6); }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function mark() { dirty = true; A.$('#saveBar').classList.remove('hidden'); }
+  function rerender() { mark(); render(); }
+  window.addEventListener('beforeunload', function (e) { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  function load() {
+    fill(A.$('#main'), h('div', { class: 'loading' }, 'Loading…'));
+    A.post('load').then(function (res) {
+      C = res.config ? clone(res.config) : null; version = res.version; stateIds = res.state || {};
+      dirty = false; A.$('#saveBar').classList.add('hidden');
+      if (!C) tab = 'tools';
+      render();
+    }, function (err) {
+      if (err.error === 'bad_pw') return;
+      fill(A.$('#main'), h('div', { class: 'err-box' }, A.errMsg(err)), h('button', { class: 'btn', onclick: load }, 'Try again'));
+    });
+  }
+  A.$('#saveBtn').addEventListener('click', function () {
+    var btn = A.$('#saveBtn'); btn.disabled = true;
+    A.post('saveSetup', { config: C, baseVersion: version }).then(function (res) {
+      version = res.version; dirty = false; A.$('#saveBar').classList.add('hidden'); A.toast('✓ Saved');
+    }, function (err) { A.toast(A.errMsg(err), 'error'); }).finally(function () { btn.disabled = false; });
+  });
+  A.$('#discardBtn').addEventListener('click', function () {
+    A.confirmBox('Discard changes?', 'Go back to the last saved version.', 'Discard', true).then(function (y) { if (y) { dirty = false; load(); } });
+  });
+
+  // ------------------------------------------------------------- small widgets
+  function textIn(obj, key, ph, cls) {
+    return h('input', { class: 'input ' + (cls || ''), value: obj[key] || '', placeholder: ph || '', oninput: function (e) { obj[key] = e.target.value; mark(); } });
+  }
+  function areaIn(obj, key, ph) {
+    return h('textarea', { placeholder: ph || '', style: { minHeight: '60px' }, oninput: function (e) { obj[key] = e.target.value; mark(); } }, obj[key] || '');
+  }
+  function everySel(obj) {
+    var choices = A.EVERY_CHOICES.slice();
+    if (choices.indexOf(obj.every) < 0) choices.push(obj.every);
+    choices.sort(function (a, b) { return a - b; });
+    var sel = h('select', { onchange: function () {
+      if (sel.value === 'custom') {
+        var n = Math.round(Number(prompt('Every how many days?', obj.every)));
+        if (n >= 1 && n <= 3650) obj.every = n;
+        rerender(); return;
+      }
+      obj.every = Number(sel.value); mark();
+    } }, choices.map(function (n) { return h('option', { value: n, selected: n === obj.every }, A.everyLabel(n)); }),
+      h('option', { value: 'custom' }, 'Other…'));
+    return sel;
+  }
+  function mini(list, i, onDelete) {
+    return h('div', { class: 'ed-mini' },
+      h('button', { title: 'Move up', disabled: i === 0, onclick: function (e) { e.stopPropagation(); var x = list.splice(i, 1)[0]; list.splice(i - 1, 0, x); rerender(); } }, '↑'),
+      h('button', { title: 'Move down', disabled: i === list.length - 1, onclick: function (e) { e.stopPropagation(); var x = list.splice(i, 1)[0]; list.splice(i + 1, 0, x); rerender(); } }, '↓'),
+      onDelete ? h('button', { title: 'Delete', onclick: function (e) { e.stopPropagation(); onDelete(); } }, '✕') : null);
+  }
+  function taskRows(tasks, prefixForHistory) {
+    return h('div', null,
+      tasks.map(function (t, i) {
+        return h('div', { class: 'ed-task' },
+          textIn(t, 'name', 'Task'), everySel(t),
+          h('div', { class: 'ed-mini' }, h('button', { title: 'Delete task', onclick: function () {
+            var has = prefixForHistory ? Object.keys(stateIds).some(function (k) { return k.indexOf(prefixForHistory(t)) >= 0; }) : false;
+            A.confirmBox('Delete this task?', '"' + t.name + '"' + (has ? '. Its past entries stay in the Log tab of the Sheet.' : ''), 'Delete', true)
+              .then(function (y) { if (y) { tasks.splice(i, 1); rerender(); } });
+          } }, '✕')));
+      }),
+      h('button', { class: 'btn btn-small', style: { marginTop: '8px' }, onclick: function () { tasks.push({ id: uid('tk'), name: '', every: 30 }); rerender(); } }, '+ Task'));
+  }
+  function typeName(id) { var t = C.types.filter(function (x) { return x.id === id; })[0]; return t ? t.name : 'No room checks'; }
+  function allFloors() { var out = []; C.buildings.forEach(function (b) { b.floors.forEach(function (f) { out.push({ b: b, f: f }); }); }); return out; }
+  function allRooms() { var out = []; C.buildings.forEach(function (b) { b.floors.forEach(function (f) { f.rooms.forEach(function (r) { out.push({ b: b, f: f, r: r }); }); }); }); return out; }
+
+  // ------------------------------------------------------------- render
+  function render() {
+    var tabs = h('div', { class: 'tabs ed-tabs' }, [['locations', 'Locations'], ['types', 'Room types'], ['vendors', 'Vendors'], ['tools', 'Tools']].map(function (t) {
+      return h('button', { class: tab === t[0] ? 'on' : '', onclick: function () { tab = t[0]; render(); } }, t[1]);
+    }));
+    if (!C && tab === 'locations' && !window.SEED) { C = { schema: 1, org: 'The District Church', startDate: '', types: [], buildings: [], vendors: [] }; }
+    var body = !C && tab !== 'tools' ? h('div', { class: 'card', style: { padding: '18px' } }, 'Nothing set up yet. Use the Tools tab to load the starter list.')
+      : tab === 'locations' ? renderLocations() : tab === 'types' ? renderTypes() : tab === 'vendors' ? renderVendors() : renderTools();
+    fill(A.$('#main'), tabs, body);
+  }
+
+  // ------------------------------------------------------------- locations
+  function renderLocations() {
+    if (bIdx >= C.buildings.length) bIdx = 0;
+    var b = C.buildings[bIdx];
+    var bTabs = h('div', { class: 'tabs' },
+      C.buildings.map(function (x, i) { return h('button', { class: i === bIdx ? 'on' : '', onclick: function () { bIdx = i; render(); } }, x.name || '(unnamed)'); }),
+      h('button', { onclick: function () { C.buildings.push({ id: uid('bd'), name: 'New building', notes: '', floors: [{ id: uid('fl'), name: 'Main floor', rooms: [] }] }); bIdx = C.buildings.length - 1; rerender(); } }, '+ Building'));
+    if (!b) return bTabs;
+
+    var head = h('div', { class: 'card', style: { padding: '12px 14px' } },
+      h('label', { class: 'lbl', style: { marginTop: 0 } }, 'Building / area name'), textIn(b, 'name'),
+      h('label', { class: 'lbl' }, 'Notes'), areaIn(b, 'notes', 'Shown at the top of this building in the walkthrough'),
+      h('div', { style: { display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' } },
+        h('button', { class: 'btn btn-small', disabled: bIdx === 0, onclick: function () { var x = C.buildings.splice(bIdx, 1)[0]; C.buildings.splice(--bIdx, 0, x); rerender(); } }, '← Move left'),
+        h('button', { class: 'btn btn-small', disabled: bIdx === C.buildings.length - 1, onclick: function () { var x = C.buildings.splice(bIdx, 1)[0]; C.buildings.splice(++bIdx, 0, x); rerender(); } }, 'Move right →'),
+        h('button', { class: 'btn btn-small btn-danger', onclick: function () {
+          A.confirmBox('Delete ' + b.name + '?', 'This removes the building and every room and task in it from the checklist. Past entries stay in the Sheet\'s Log tab.', 'Delete building', true)
+            .then(function (y) { if (y) { C.buildings.splice(bIdx, 1); bIdx = 0; rerender(); } });
+        } }, 'Delete building')));
+
+    var floors = b.floors.map(function (f, fi) {
+      return h('div', { class: 'card', style: { marginTop: '12px' } },
+        h('div', { class: 'ed-row floor-head', style: { textTransform: 'none', letterSpacing: 0 } },
+          h('div', { class: 'grow' }, textIn(f, 'name', 'Floor / area name')),
+          mini(b.floors, fi, function () {
+            A.confirmBox('Delete ' + f.name + '?', 'Removes this floor and its ' + f.rooms.length + ' location(s).', 'Delete', true)
+              .then(function (y) { if (y) { b.floors.splice(fi, 1); rerender(); } });
+          })),
+        f.rooms.map(function (r, ri) { return roomItem(f, r, ri); }),
+        h('div', { style: { padding: '10px 12px' } }, h('button', { class: 'btn btn-small', onclick: function () {
+          var r = { id: uid('rm'), name: 'New location', type: '', notes: '', skip: [], assets: [] };
+          f.rooms.push(r); open[r.id] = true; rerender();
+        } }, '+ Location')));
+    });
+    return [bTabs, head, floors,
+      h('div', { style: { margin: '12px 0' } }, h('button', { class: 'btn', onclick: function () { b.floors.push({ id: uid('fl'), name: 'New floor', rooms: [] }); rerender(); } }, '+ Floor / area'))];
+  }
+
+  function roomItem(f, r, ri) {
+    var nTasks = A.roomTasks(C, r).reduce(function (s, g) { return s + g.tasks.length; }, 0);
+    var row = h('div', { class: 'ed-row' },
+      h('div', { class: 'grow', onclick: function () { open[r.id] = !open[r.id]; render(); } },
+        h('div', { class: 'name' }, (open[r.id] ? '▾ ' : '▸ ') + (r.name || '(unnamed)')),
+        h('div', { class: 'sub muted small' }, typeName(r.type) + ' · ' + nTasks + ' checks' + (r.assets.length ? ' · ' + r.assets.length + ' item' + (r.assets.length > 1 ? 's' : '') : ''))),
+      mini(f.rooms, ri, null));
+    if (!open[r.id]) return h('div', { class: 'ed-item' }, row);
+
+    var type = C.types.filter(function (t) { return t.id === r.type; })[0];
+    var moveSel = h('select', { onchange: function () {
+      if (!moveSel.value) return;
+      var dest = allFloors()[Number(moveSel.value)];
+      f.rooms.splice(ri, 1); dest.f.rooms.push(r); rerender();
+    } }, h('option', { value: '' }, 'Move to another floor…'), allFloors().map(function (x, i) { return x.f === f ? null : h('option', { value: i }, x.b.name + ' › ' + x.f.name); }));
+
+    var panel = h('div', { class: 'ed-panel' },
+      h('label', { class: 'lbl' }, 'Name'), textIn(r, 'name'),
+      h('label', { class: 'lbl' }, 'Room type (standard checks)'),
+      h('select', { onchange: function (e) { r.type = e.target.value; r.skip = []; rerender(); } },
+        h('option', { value: '' }, 'None — only the items below'),
+        C.types.map(function (t) { return h('option', { value: t.id, selected: t.id === r.type }, t.name + ' (' + t.tasks.length + ')'); })),
+      type ? h('div', { style: { marginTop: '6px' } },
+        h('div', { class: 'small muted' }, 'Uncheck any that don\'t apply to this room. Edit the list itself on the Room types tab.'),
+        type.tasks.map(function (t) {
+          var on = r.skip.indexOf(t.id) < 0;
+          return h('label', { class: 'ed-type-task' },
+            h('input', { type: 'checkbox', checked: on, onchange: function (e) {
+              if (e.target.checked) r.skip = r.skip.filter(function (s) { return s !== t.id; }); else r.skip.push(t.id);
+              mark();
+            } }), h('span', null, t.name, h('span', { class: 'muted' }, ' · ' + A.everyLabel(t.every))));
+        })) : null,
+      h('label', { class: 'lbl' }, 'Notes'), areaIn(r, 'notes', 'Shown at the top of this location'),
+      h('label', { class: 'lbl' }, 'Equipment and other items'),
+      r.assets.map(function (a, ai) { return assetEditor(r, a, ai); }),
+      h('button', { class: 'btn btn-small', style: { marginTop: '10px' }, onclick: function () {
+        r.assets.push({ id: uid('as'), name: 'New item', details: '', tasks: [{ id: uid('tk'), name: '', every: 30 }] }); rerender();
+      } }, '+ Equipment / item'),
+      h('div', { style: { display: 'flex', gap: '8px', marginTop: '14px', flexWrap: 'wrap', alignItems: 'center' } },
+        h('div', { style: { flex: '1', minWidth: '200px' } }, moveSel),
+        h('button', { class: 'btn btn-small btn-danger', onclick: function () {
+          A.confirmBox('Delete ' + r.name + '?', 'Removes this location and its ' + nTasks + ' checks. Past entries stay in the Sheet.', 'Delete', true)
+            .then(function (y) { if (y) { f.rooms.splice(ri, 1); rerender(); } });
+        } }, 'Delete location')));
+    return h('div', { class: 'ed-item' }, row, panel);
+  }
+
+  function assetEditor(r, a, ai) {
+    var moveSel = h('select', { onchange: function () {
+      if (!moveSel.value) return;
+      var dest = allRooms()[Number(moveSel.value)];
+      r.assets.splice(ai, 1); dest.r.assets.push(a); open[dest.r.id] = true; rerender();
+      A.toast('Moved to ' + dest.r.name);
+    } }, h('option', { value: '' }, 'Move to another location…'),
+      allRooms().map(function (x, i) { return x.r === r ? null : h('option', { value: i }, x.b.name + ' › ' + x.r.name); }));
+    return h('div', { class: 'ed-asset' },
+      h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+        h('div', { style: { flex: 1 } }, textIn(a, 'name', 'Item name')),
+        mini(r.assets, ai, function () {
+          A.confirmBox('Delete ' + a.name + '?', 'Removes this item and its ' + a.tasks.length + ' task(s).', 'Delete', true)
+            .then(function (y) { if (y) { r.assets.splice(ai, 1); rerender(); } });
+        })),
+      h('div', { style: { marginTop: '6px' } }, areaIn(a, 'details', 'Details: model, filter size, location, instructions')),
+      taskRows(a.tasks, function (t) { return t.id; }),
+      h('div', { style: { marginTop: '8px' } }, moveSel));
+  }
+
+  // ------------------------------------------------------------- room types
+  function renderTypes() {
+    var used = {};
+    allRooms().forEach(function (x) { used[x.r.type] = (used[x.r.type] || 0) + 1; });
+    return [
+      h('p', { class: 'small muted' }, 'Each room type is a standard list of checks. Changing a list here changes it in every room of that type.'),
+      C.types.map(function (t, i) {
+        return h('div', { class: 'card', style: { padding: '12px 14px', marginTop: '12px' } },
+          h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+            h('div', { style: { flex: 1 } }, textIn(t, 'name', 'Type name')),
+            mini(C.types, i, function () {
+              if (used[t.id]) { A.toast('Used by ' + used[t.id] + ' locations. Change them first.', 'error'); return; }
+              A.confirmBox('Delete ' + t.name + '?', 'No locations use this type.', 'Delete', true).then(function (y) { if (y) { C.types.splice(i, 1); rerender(); } });
+            })),
+          h('div', { class: 'small muted', style: { marginTop: '4px' } }, 'Used by ' + (used[t.id] || 0) + ' location' + (used[t.id] === 1 ? '' : 's')),
+          taskRows(t.tasks, function (tt) { return '~' + tt.id; }));
+      }),
+      h('div', { style: { margin: '12px 0' } }, h('button', { class: 'btn', onclick: function () { C.types.push({ id: uid('ty'), name: 'New room type', tasks: [] }); rerender(); } }, '+ Room type'))
+    ];
+  }
+
+  // ------------------------------------------------------------- vendors
+  function renderVendors() {
+    return [
+      h('p', { class: 'small muted' }, 'Vendors show up when you mark an issue "Waiting on vendor", with a tap-to-call link.'),
+      h('div', { class: 'card' }, C.vendors.length ? C.vendors.map(function (v, i) {
+        return h('div', { class: 'ed-item', style: { padding: '12px 14px' } },
+          h('div', { style: { display: 'flex', gap: '6px' } },
+            h('div', { style: { flex: 2 } }, textIn(v, 'name', 'Company')),
+            h('div', { style: { flex: 1 } }, textIn(v, 'phone', 'Phone')),
+            mini(C.vendors, i, function () { C.vendors.splice(i, 1); rerender(); })),
+          h('div', { style: { marginTop: '6px' } }, textIn(v, 'notes', 'What they handle, account #, contact name')));
+      }) : h('div', { class: 'empty' }, 'No vendors yet')),
+      h('div', { style: { margin: '12px 0' } }, h('button', { class: 'btn', onclick: function () { C.vendors.push({ id: uid('vn'), name: '', phone: '', notes: '' }); rerender(); } }, '+ Vendor'))
+    ];
+  }
+
+  // ------------------------------------------------------------- tools
+  function summary(cfg) {
+    var rooms = 0, items = 0, tasks = 0;
+    cfg.buildings.forEach(function (b) { b.floors.forEach(function (f) { f.rooms.forEach(function (r) {
+      rooms++; items += r.assets.length; A.roomTasks(cfg, r).forEach(function (g) { tasks += g.tasks.length; });
+    }); }); });
+    return cfg.buildings.length + ' buildings/areas, ' + rooms + ' locations, ' + items + ' equipment items, ' + tasks + ' checks';
+  }
+  function loadSeed() {
+    if (!window.SEED) { A.toast('The starter list file (seed.js) is not on the site anymore.', 'error'); return; }
+    C = clone(window.SEED); version = version; rerender();
+    tab = 'locations'; render();
+    A.toast('Starter list loaded. Press Save to keep it.');
+  }
+  function startCard() {
+    var input = h('input', { type: 'date', class: 'input', value: C.startDate || '', style: { maxWidth: '200px' }, onchange: function () { C.startDate = input.value || ''; mark(); } });
+    return h('div', { class: 'card', style: { padding: '14px', marginTop: '12px' } },
+      h('b', null, 'Start date for checks with no record'),
+      h('p', { class: 'small' }, 'Leave blank and every check with no record shows as due until you log it on your first walkthrough. ' +
+        'Or set a date (for example the day you start using the app). Checks with no record then count from that date: weekly checks come due a week later, yearly checks a year later.'),
+      h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, input,
+        h('button', { class: 'btn btn-small', onclick: function () { C.startDate = ''; rerender(); } }, 'Clear')));
+  }
+  function renderTools() {
+    var fileIn = h('input', { type: 'file', accept: 'application/json,.json', class: 'hidden', onchange: function () {
+      var f = fileIn.files[0]; if (!f) return;
+      f.text().then(function (txt) {
+        var cfg = JSON.parse(txt);
+        if (!cfg || !Array.isArray(cfg.buildings)) throw new Error('bad');
+        return A.confirmBox('Restore this backup?', summary(cfg) + '. It replaces what\'s on screen; press Save afterwards to keep it.', 'Restore').then(function (y) {
+          if (y) { C = cfg; tab = 'locations'; rerender(); }
+        });
+      }).catch(function () { A.toast('That file is not a checklist backup.', 'error'); });
+      fileIn.value = '';
+    } });
+    var base = location.href.replace(/[^/]*$/, '');
+    return [
+      !C ? h('div', { class: 'card', style: { padding: '18px' } },
+        h('h2', { style: { marginTop: 0 } }, 'Start with the starter list'),
+        h('p', null, window.SEED ? 'Built from the campus layout, the renamed Main Building plans, your extra notes, the June checklists and the HVAC filter index: ' + summary(window.SEED) + '.' : 'The starter list file (seed.js) is not on the site. Upload it again, or add buildings on the Locations tab.'),
+        h('button', { class: 'btn btn-gold btn-block', onclick: loadSeed }, 'Load starter list')) : null,
+      C ? h('div', { class: 'card', style: { padding: '14px' } },
+        h('b', null, 'Current setup'), h('p', { class: 'small' }, summary(C)),
+        h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+          h('button', { class: 'btn btn-small', onclick: function () {
+            var blob = new Blob([JSON.stringify(C, null, 1)], { type: 'application/json' });
+            var a = h('a', { href: URL.createObjectURL(blob), download: 'facilities-setup-backup-' + new Date().toISOString().slice(0, 10) + '.json' });
+            document.body.appendChild(a); a.click(); a.remove();
+          } }, '⬇ Download backup'),
+          h('button', { class: 'btn btn-small', onclick: function () { fileIn.click(); } }, '⬆ Restore backup'), fileIn,
+          !window.SEED ? null : h('button', { class: 'btn btn-small btn-danger', onclick: function () {
+            A.confirmBox('Replace everything with the starter list?', 'Your current buildings, rooms and tasks will be replaced (after you press Save). History in the Sheet is kept, but tasks you added yourself will lose their link to it.', 'Replace', true)
+              .then(function (y) { if (y) loadSeed(); });
+          } }, 'Reset to starter list'))) : null,
+      C ? startCard() : null,
+      h('div', { class: 'card', style: { padding: '14px', marginTop: '12px' } },
+        h('b', null, 'Links to bookmark'),
+        h('p', { class: 'small' }, 'Walkthrough: ', h('span', { class: 'kbd' }, base)),
+        h('p', { class: 'small' }, 'Issue board: ', h('span', { class: 'kbd' }, base + 'board.html')),
+        h('p', { class: 'small' }, 'Setup: ', h('span', { class: 'kbd' }, base + 'setup.html')),
+        h('p', { class: 'small muted' }, 'On iPhone: Share › Add to Home Screen to open it like an app.')),
+      h('p', { style: { textAlign: 'center', marginTop: '18px' } }, h('button', { class: 'btn-link', onclick: A.signOut }, 'Sign out of this device'))
+    ];
+  }
+
+  A.requireLogin(load);
+})();
+</script>
+</body>
+</html>

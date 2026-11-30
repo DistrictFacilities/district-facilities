@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2226">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Walkthrough · District Facilities</title>
+<link rel="icon" href="logo-dark.png">
+<link rel="apple-touch-icon" href="logo-dark.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top" id="top"></header>
+<main class="wrap" id="main"><div class="loading">Loading…</div></main>
+<div class="bottom hidden" id="bottom"><div class="inner" id="bottomInner"></div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  'use strict';
+  var A = App, h = A.h, fill = A.fill;
+  var D = null;                 // {config, state, issues, today, version}
+  var loadedAt = 0;
+  var showAll = false;
+  var doneNow = {};             // taskId -> logId, checks entered on this page visit
+  var busy = {};                // taskId -> true while saving
+  var DATE_KEY = 'tdcCheckDate';
+
+  function checkDate() {
+    var d = sessionStorage.getItem(DATE_KEY);
+    return d && D && A.dayNum(d) <= A.dayNum(D.today) ? d : (D ? D.today : '');
+  }
+
+  // ------------------------------------------------------------- load
+  function load(quiet) {
+    if (!quiet) fill(A.$('#main'), h('div', { class: 'loading' }, 'Loading…'));
+    return A.post('load').then(function (res) {
+      D = res; loadedAt = Date.now();
+      A.setStart(D.config && D.config.startDate);
+      render();
+    }, function (err) {
+      if (err.error === 'bad_pw') return;
+      fill(A.$('#main'), h('div', { class: 'err-box' }, A.errMsg(err)), h('button', { class: 'btn', onclick: function () { load(); } }, 'Try again'));
+    });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && D && Date.now() - loadedAt > 60000) load(true);
+  });
+  window.addEventListener('hashchange', function () { doneNow = {}; showAll = false; render(); window.scrollTo(0, 0); });
+
+  // ------------------------------------------------------------- lookups
+  function openIssue(id) {
+    if (!id) return null;
+    for (var i = 0; i < D.issues.length; i++) if (D.issues[i].id === Number(id) && D.issues[i].status !== 'Fixed') return D.issues[i];
+    return null;
+  }
+  function allRooms() { var out = []; A.eachRoom(D.config, function (r, f, b) { out.push({ r: r, f: f, b: b }); }); return out; }
+  function findRoom(id) { var all = allRooms(); for (var i = 0; i < all.length; i++) if (all[i].r.id === id) return { at: i, all: all, x: all[i] }; return null; }
+  function findBuilding(id) { var bs = D.config.buildings; for (var i = 0; i < bs.length; i++) if (bs[i].id === id) return bs[i]; return null; }
+  function roomsOf(b) { var out = []; b.floors.forEach(function (f) { f.rooms.forEach(function (r) { out.push(r); }); }); return out; }
+  function issuesIn(roomIds) { return D.issues.filter(function (i) { return i.status !== 'Fixed' && roomIds.indexOf(i.roomId) >= 0; }).length; }
+
+  function badges(c, nIss) {
+    var out = [];
+    if (c.overdue) out.push(h('span', { class: 'badge late' }, c.overdue + ' overdue'));
+    if (c.due) out.push(h('span', { class: 'badge due' }, c.due + ' due'));
+    if (c.fresh) out.push(h('span', { class: 'badge new' }, c.fresh + ' no record'));
+    if (nIss) out.push(h('span', { class: 'badge iss' }, nIss + ' issue' + (nIss > 1 ? 's' : '')));
+    if (!out.length && c.total) out.push(h('span', { class: 'badge ok' }, '✓ all current'));
+    return h('div', { class: 'badges' }, out);
+  }
+
+  // ------------------------------------------------------------- chrome
+  function top(opts) {
+    fill(A.$('#top'),
+      opts.back ? h('a', { class: 'back', href: opts.back, 'aria-label': 'Back' }, '‹') : h('img', { class: 'logo', src: 'logo-white.png', alt: 'The District Church' }),
+      h('div', { class: 'title' }, h('b', null, opts.title), opts.sub ? h('span', null, opts.sub) : null),
+      h('div', { class: 'top-actions' },
+        h('a', { class: 'top-btn gold', href: 'board.html' }, 'Board'),
+        opts.back ? null : h('a', { class: 'top-btn', href: 'setup.html' }, 'Setup')));
+  }
+  function dateBar() {
+    var d = checkDate(), past = d !== D.today;
+    var input = h('input', { type: 'date', value: d, max: D.today, onchange: function () {
+      if (input.value && A.dayNum(input.value) <= A.dayNum(D.today)) sessionStorage.setItem(DATE_KEY, input.value);
+      else sessionStorage.removeItem(DATE_KEY);
+      render();
+    } });
+    return h('div', { class: 'datebar' + (past ? ' past' : '') },
+      h('span', null, past ? '⚠ Logging for an earlier date:' : 'Logging checks for'), input,
+      past ? h('button', { class: 'btn-link', onclick: function () { sessionStorage.removeItem(DATE_KEY); render(); } }, 'Today') : null);
+  }
+  function bottom(kids) {
+    var b = A.$('#bottom');
+    if (!kids) { b.classList.add('hidden'); return; }
+    b.classList.remove('hidden');
+    fill(A.$('#bottomInner'), kids);
+  }
+
+  // ------------------------------------------------------------- router
+  function render() {
+    if (!D) return;
+    if (!D.config) return renderEmpty();
+    var hash = location.hash.slice(1), m;
+    if ((m = /^r=(.+)$/.exec(hash))) return renderRoom(decodeURIComponent(m[1]));
+    if ((m = /^b=(.+)$/.exec(hash))) return renderBuilding(decodeURIComponent(m[1]));
+    renderHome();
+  }
+
+  function renderEmpty() {
+    top({ title: 'District Facilities', sub: 'Maintenance checklist' });
+    bottom(null);
+    fill(A.$('#main'), h('div', { class: 'card', style: { padding: '20px' } },
+      h('h2', { style: { marginTop: 0 } }, 'No buildings set up yet'),
+      h('p', null, 'Open Setup and load the starter list (or build your own) to get started.'),
+      h('a', { class: 'btn btn-primary', href: 'setup.html' }, 'Open Setup')));
+  }
+
+  // ------------------------------------------------------------- home
+  function renderHome() {
+    top({ title: 'District Facilities', sub: 'Walkthrough · ' + A.fmtDate(D.today, true) });
+    bottom(null);
+    var all = allRooms().map(function (x) { return x.r; });
+    var c = A.counts(D.config, all, D.state, D.today);
+    var openIss = D.issues.filter(function (i) { return i.status !== 'Fixed'; }).length;
+
+    var search = h('input', { class: 'input', type: 'search', placeholder: 'Find a room or item…', oninput: function () { doSearch(); } });
+    var results = h('div');
+    function doSearch() {
+      var q = search.value.trim().toLowerCase();
+      if (q.length < 2) { fill(results); return; }
+      var hits = allRooms().filter(function (x) {
+        if (x.r.name.toLowerCase().indexOf(q) >= 0) return true;
+        return (x.r.assets || []).some(function (a) { return a.name.toLowerCase().indexOf(q) >= 0; });
+      }).slice(0, 12);
+      fill(results, h('div', { class: 'card', style: { marginTop: '8px' } }, hits.length ? hits.map(function (x) {
+        return h('a', { class: 'row', href: '#r=' + encodeURIComponent(x.r.id) },
+          h('div', { class: 'grow' }, h('div', { class: 'name' }, x.r.name), h('div', { class: 'sub' }, x.b.name + ' · ' + x.f.name)),
+          h('span', { class: 'chev' }, '›'));
+      }) : h('div', { class: 'empty' }, 'No matches')));
+    }
+
+    fill(A.$('#main'),
+      dateBar(),
+      h('div', { class: 'tiles' },
+        h('a', { class: 'tile late', href: 'board.html#overdue' }, h('b', null, c.overdue), h('span', null, 'Overdue')),
+        h('div', { class: 'tile due' }, h('b', null, c.due + c.fresh), h('span', null, 'Due now' + (c.fresh ? ' (' + c.fresh + ' no record)' : ''))),
+        h('a', { class: 'tile iss', href: 'board.html' }, h('b', null, openIss), h('span', null, 'Open issues'))),
+      h('div', { style: { marginTop: '14px' } }, search, results),
+      h('h2', { class: 'section' }, 'Buildings & grounds'),
+      h('div', { class: 'card' }, D.config.buildings.map(function (b) {
+        var rooms = roomsOf(b), bc = A.counts(D.config, rooms, D.state, D.today);
+        var pct = bc.total ? Math.round(100 * (bc.total - bc.overdue - bc.due - bc.fresh) / bc.total) : 100;
+        return h('a', { class: 'row bldg', href: '#b=' + encodeURIComponent(b.id) },
+          h('div', { class: 'grow' },
+            h('div', { class: 'name' }, b.name),
+            h('div', { class: 'sub' }, rooms.length + ' locations · ' + pct + '% current'),
+            badges(bc, issuesIn(rooms.map(function (r) { return r.id; }))),
+            h('div', { class: 'bar' }, h('i', { style: { width: pct + '%' } }))),
+          h('span', { class: 'chev' }, '›'));
+      })),
+      h('p', { class: 'muted small', style: { textAlign: 'center', marginTop: '22px' } },
+        h('button', { class: 'btn-link', onclick: A.signOut }, 'Sign out of this device')));
+  }
+
+  // ------------------------------------------------------------- building
+  function renderBuilding(id) {
+    var b = findBuilding(id);
+    if (!b) { location.hash = ''; return; }
+    top({ title: b.name, sub: 'Tap a location to check it', back: '#' });
+    bottom(null);
+    fill(A.$('#main'),
+      dateBar(),
+      b.notes ? h('div', { class: 'room-notes' }, b.notes) : null,
+      b.floors.map(function (f) {
+        return h('div', { class: 'card' },
+          h('div', { class: 'floor-head' }, f.name),
+          f.rooms.length ? f.rooms.map(function (r) {
+            var c = A.counts(D.config, [r], D.state, D.today);
+            return h('a', { class: 'row', href: '#r=' + encodeURIComponent(r.id) },
+              h('div', { class: 'grow' }, h('div', { class: 'name' }, r.name),
+                h('div', { class: 'sub' }, c.total + ' check' + (c.total === 1 ? '' : 's') + ((r.assets || []).length ? ' · ' + r.assets.map(function (a) { return a.name; }).join(', ') : '')),
+                badges(c, issuesIn([r.id]))),
+              h('span', { class: 'chev' }, '›'));
+          }) : h('div', { class: 'empty' }, 'No locations on this floor yet'));
+      }));
+  }
+
+  // ------------------------------------------------------------- room
+  function renderRoom(id) {
+    var found = findRoom(id);
+    if (!found) { location.hash = ''; return; }
+    var x = found.x, r = x.r;
+    top({ title: r.name, sub: x.b.name + ' · ' + x.f.name, back: '#b=' + encodeURIComponent(x.b.id) });
+
+    var groups = A.roomTasks(D.config, r);
+    var dueIds = [], shown = 0, totalTasks = 0;
+    var cards = groups.map(function (g) {
+      var rows = g.tasks.map(function (t) {
+        totalTasks++;
+        var st = D.state[t.id], s = A.taskStatus(t.every, st, D.today), iss = openIssue(st && st.i);
+        var visible = showAll || A.isDue(s) || doneNow[t.id] || iss;
+        if (A.isDue(s) && !doneNow[t.id]) dueIds.push(t.id);
+        if (!visible) return null;
+        shown++;
+        return taskRow(t, st, s, iss, x);
+      }).filter(Boolean);
+      if (!rows.length) return null;
+      return h('div', { class: 'card' },
+        h('div', { class: 'group-head' }, h('b', null, g.name), g.sub ? h('div', { class: 'details' }, g.sub) : null,
+          g.details ? h('div', { class: 'details' }, g.details) : null),
+        rows);
+    });
+
+    fill(A.$('#main'),
+      dateBar(),
+      r.notes ? h('div', { class: 'room-notes' }, r.notes) : null,
+      totalTasks ? h('div', { class: 'toggle' },
+        h('button', { class: showAll ? '' : 'on', onclick: function () { showAll = false; render(); } }, 'Due now'),
+        h('button', { class: showAll ? 'on' : '', onclick: function () { showAll = true; render(); } }, 'All checks (' + totalTasks + ')')) : null,
+      shown ? cards : h('div', { class: 'card' }, h('div', { class: 'empty' },
+        totalTasks ? [h('b', null, '✓ Nothing due here'), 'Everything in this location is current.'] : 'No checks set up for this location yet. Add some in Setup.')),
+      h('div', { style: { textAlign: 'center', margin: '16px 0' } },
+        h('button', { class: 'btn', onclick: function () { otherProblem(x); } }, '⚠ Report another problem here')));
+
+    var prev = found.all[found.at - 1], next = found.all[found.at + 1];
+    bottom([
+      h('a', { class: 'btn', href: prev ? '#r=' + encodeURIComponent(prev.r.id) : '#', style: { flex: '0 0 auto' }, 'aria-label': 'Previous location' }, '‹'),
+      dueIds.length ? h('button', { class: 'btn btn-ok', onclick: function () { allOk(dueIds, x); } }, '✓ All due OK (' + dueIds.length + ')')
+                    : h('button', { class: 'btn', disabled: true }, 'Nothing left due'),
+      next ? h('a', { class: 'btn btn-primary', href: '#r=' + encodeURIComponent(next.r.id), style: { flex: '0 0 auto' } }, 'Next ›') :
+             h('a', { class: 'btn', href: '#', style: { flex: '0 0 auto' } }, 'Done')
+    ]);
+  }
+
+  function taskRow(t, st, s, iss, x) {
+    var just = doneNow[t.id];
+    var meta = [h('span', null, A.everyLabel(t.every))];
+    if (s.k === 'new') meta.push(' · ', h('span', { class: 'st-due' }, 'No record yet'));
+    else if (!st || !st.d) {
+      meta.push(' · No record (counting from ' + A.fmtDate(D.config.startDate) + ')');
+      if (s.k === 'overdue') meta.push(' · ', h('span', { class: 'st-overdue' }, 'Overdue ' + (-s.left) + ' days'));
+      else if (s.k === 'due') meta.push(' · ', h('span', { class: 'st-due' }, s.left <= 0 ? 'Due now' : 'Due in ' + s.left + ' days'));
+      else meta.push(' · ', h('span', { class: 'st-ok' }, 'First due ' + A.fmtDate(s.next)));
+    } else {
+      var word = st.r === 'issue' ? 'Issue reported' : st.r === 'skip' ? 'Skipped' : 'Last OK';
+      meta.push(' · ' + word + ' ' + A.fmtDate(st.d) + ' (' + A.ago(st.d, D.today) + ')');
+      if (s.k === 'overdue') meta.push(' · ', h('span', { class: 'st-overdue' }, 'Overdue ' + (-s.left) + ' days'));
+      else if (s.k === 'due') meta.push(' · ', h('span', { class: 'st-due' }, s.left < 0 ? 'Due ' + (-s.left) + ' days ago' : s.left === 0 ? 'Due today' : 'Due in ' + s.left + ' days'));
+      else meta.push(' · ', h('span', { class: 'st-ok' }, 'Next ' + A.fmtDate(s.next)));
+    }
+    var okDone = just && st && st.r === 'ok', badDone = just && st && st.r === 'issue';
+    return h('div', { class: 'task k-' + s.k + (iss ? ' flag' : '') },
+      h('div', { class: 'grow' },
+        h('div', { class: 'tname' }, t.name),
+        h('div', { class: 'meta' }, meta,
+          just ? h('button', { class: 'undo', onclick: function () { undo(t.id, just); } }, 'Undo') : null),
+        t.note ? h('div', { class: 'tnote' }, t.note) : null,
+        st && st.n && st.r !== 'issue' ? h('div', { class: 'tnote' }, '“' + st.n + '”') : null,
+        iss ? h('a', { class: 'issue-link', href: 'board.html#i' + iss.id }, 'Issue #' + iss.id + ' ' + iss.status.toLowerCase() + ': ' + iss.problem.slice(0, 60) + ' ›') : null),
+      h('div', { class: 'tbtns' },
+        h('button', { class: 'tbtn ok' + (okDone ? ' done' : ''), disabled: busy[t.id], 'aria-label': 'OK', title: 'OK', onclick: function () { if (!okDone) logOne(t, 'ok', '', x); } }, '✓'),
+        h('button', { class: 'tbtn bad' + (badDone ? ' done' : ''), disabled: busy[t.id], 'aria-label': 'Problem', title: 'Report a problem', onclick: function () { if (!badDone) reportIssue(t, x); } }, '⚠'),
+        h('button', { class: 'tbtn more', 'aria-label': 'More', onclick: function () { moreMenu(t, st); } }, '⋯')));
+  }
+
+  // ------------------------------------------------------------- actions
+  function send(entries, issue) {
+    entries.forEach(function (e) { busy[e.taskId] = true; });
+    render();
+    return A.post('log', { date: checkDate(), entries: entries, issue: issue }).then(function (res) {
+      Object.keys(res.results).forEach(function (id) {
+        var x = res.results[id];
+        if (x.state) D.state[id] = x.state;
+        doneNow[id] = x.logId;
+      });
+      if (res.issueId) D.issues.push({ id: res.issueId, status: 'Open', problem: issue.problem, priority: issue.priority || 'Normal', roomId: entries[0].roomId || '' });
+      return res;
+    }).finally(function () {
+      entries.forEach(function (e) { delete busy[e.taskId]; });
+      render();
+    });
+  }
+  function logOne(t, result, note, x) {
+    send([{ taskId: t.id, result: result, note: note }]).then(function () {
+      if (result === 'skip') A.toast('Skipped for this cycle');
+    }, function (err) { A.toast(A.errMsg(err), 'error'); });
+  }
+  function allOk(ids, x) {
+    A.confirmBox('Mark all due checks OK?', 'This logs ' + ids.length + ' check' + (ids.length > 1 ? 's' : '') + ' in ' + x.r.name + ' as OK for ' + A.fmtDate(checkDate(), true) + '.', 'Mark ' + ids.length + ' OK').then(function (yes) {
+      if (!yes) return;
+      send(ids.map(function (id) { return { taskId: id, result: 'ok' }; })).then(function () { A.toast('✓ ' + ids.length + ' checks logged'); },
+        function (err) { A.toast(A.errMsg(err), 'error'); });
+    });
+  }
+  function undo(taskId, logId) {
+    busy[taskId] = true; render();
+    A.post('undo', { logId: logId }).then(function (res) {
+      if (res.state) D.state[taskId] = res.state; else delete D.state[taskId];
+      delete doneNow[taskId];
+      D.issues = D.issues.filter(function (i) { return !(i.taskId === taskId && i.status === 'Open' && res.state && res.state.i !== i.id); });
+      A.toast('Removed');
+      return A.post('load').then(function (r2) { D = r2; });
+    }).catch(function (err) { A.toast(A.errMsg(err), 'error'); })
+      .finally(function () { delete busy[taskId]; render(); });
+  }
+
+  function priorityPicker(state) {
+    var seg = h('div', { class: 'seg' });
+    function draw() {
+      fill(seg, ['Urgent', 'Normal', 'Low'].map(function (p) {
+        return h('button', { type: 'button', class: (state.priority === p ? 'on' : '') + (p === 'Urgent' ? ' urgent' : ''), onclick: function () { state.priority = p; draw(); } }, p);
+      }));
+    }
+    draw();
+    return seg;
+  }
+
+  function reportIssue(t, x) {
+    var state = { priority: 'Normal', photos: [] };
+    var text = h('textarea', { placeholder: 'What\'s wrong? e.g. "Exhaust fan not running, no noise when switched on"' });
+    var s = A.sheet('Report a problem', [
+      h('p', { class: 'muted' }, x.r.name + ' · ' + t.name),
+      h('label', { class: 'lbl' }, 'Problem'), text,
+      h('label', { class: 'lbl' }, 'Priority'), priorityPicker(state),
+      h('label', { class: 'lbl' }, 'Photo (optional)'), A.photoPicker(state.photos)
+    ], [
+      h('button', { class: 'btn', onclick: function () { s.close(); } }, 'Cancel'),
+      h('button', { class: 'btn btn-danger', onclick: function (e) {
+        var problem = text.value.trim();
+        if (!problem) { text.focus(); A.toast('Describe the problem first', 'error'); return; }
+        e.target.disabled = true;
+        send([{ taskId: t.id, result: 'issue', note: problem, roomId: x.r.id }], { problem: problem, priority: state.priority, photos: state.photos })
+          .then(function (res) { s.close(); A.toast('Issue #' + res.issueId + ' opened'); },
+                function (err) { e.target.disabled = false; A.toast(A.errMsg(err), 'error'); });
+      } }, 'Log issue')
+    ]);
+    setTimeout(function () { text.focus(); }, 100);
+  }
+
+  function otherProblem(x) {
+    var state = { priority: 'Normal', photos: [] };
+    var item = h('input', { class: 'input', placeholder: 'e.g. Ceiling tile, window, outlet' });
+    var text = h('textarea', { placeholder: 'What\'s wrong?' });
+    var s = A.sheet('Report a problem', [
+      h('p', { class: 'muted' }, x.r.name + ' · ' + x.b.name),
+      h('label', { class: 'lbl' }, 'What is it?'), item,
+      h('label', { class: 'lbl' }, 'Problem'), text,
+      h('label', { class: 'lbl' }, 'Priority'), priorityPicker(state),
+      h('label', { class: 'lbl' }, 'Photo (optional)'), A.photoPicker(state.photos)
+    ], [
+      h('button', { class: 'btn', onclick: function () { s.close(); } }, 'Cancel'),
+      h('button', { class: 'btn btn-danger', onclick: function (e) {
+        var problem = text.value.trim();
+        if (!problem) { text.focus(); A.toast('Describe the problem first', 'error'); return; }
+        e.target.disabled = true;
+        A.post('issueNew', { roomId: x.r.id, item: item.value.trim(), problem: problem, priority: state.priority, photos: state.photos }).then(function (res) {
+          D.issues.push(res.issue); s.close(); A.toast('Issue #' + res.id + ' opened'); render();
+        }, function (err) { e.target.disabled = false; A.toast(A.errMsg(err), 'error'); });
+      } }, 'Log issue')
+    ]);
+  }
+
+  function moreMenu(t, st) {
+    var s = A.sheet(t.name, h('div', { class: 'menu-list' },
+      h('button', { onclick: function () { s.close(); skip(t); } }, '⤼  Skip this time (resets the clock, logged as Skipped)'),
+      h('button', { onclick: function () { s.close(); showHistory(t); } }, '🕘  History'),
+      st && st.l ? h('button', { onclick: function () { s.close(); A.confirmBox('Remove the last entry?', 'This deletes the most recent log entry for this check (' + A.fmtDate(st.d, true) + ', ' + (st.r === 'ok' ? 'OK' : st.r === 'skip' ? 'Skipped' : 'Issue') + ').', 'Remove', true).then(function (y) { if (y) undo(t.id, st.l); }); } }, '↶  Remove last entry') : null));
+  }
+  function skip(t) {
+    var note = h('input', { class: 'input', placeholder: 'Reason (optional), e.g. room locked' });
+    var s = A.sheet('Skip this time?', [h('p', null, t.name), note], [
+      h('button', { class: 'btn', onclick: function () { s.close(); } }, 'Cancel'),
+      h('button', { class: 'btn btn-primary', onclick: function () { s.close(); logOne(t, 'skip', note.value.trim()); } }, 'Skip')
+    ]);
+  }
+  function showHistory(t) {
+    var body = h('div', { class: 'hist' }, h('div', { class: 'muted' }, 'Loading…'));
+    A.sheet('History', [h('p', { class: 'muted' }, t.name), body]);
+    A.post('history', { taskId: t.id }).then(function (res) {
+      fill(body, res.history.length ? res.history.map(function (e) {
+        return h('div', null, h('b', null, A.fmtDate(e.d, true)), ' · ', e.r, e.i ? ' (issue #' + e.i + ')' : '', e.n ? h('div', { class: 'muted' }, e.n) : null);
+      }) : h('div', { class: 'muted' }, 'No entries yet.'));
+    }, function (err) { fill(body, h('div', { class: 'err-box' }, A.errMsg(err))); });
+  }
+
+  A.requireLogin(function () { load(); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,272 @@
+/* Shared helpers for the District Church facilities checklist. */
+(function () {
+  'use strict';
+
+  // ------------------------------------------------------------ DOM
+  function h(tag, props) {
+    var el = document.createElement(tag);
+    if (props) Object.keys(props).forEach(function (k) {
+      var v = props[k];
+      if (v == null || v === false) return;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'html') el.innerHTML = v;
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+      else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v);
+      else if (k === 'value') el.value = v;
+      else if (v === true) el.setAttribute(k, '');
+      else el.setAttribute(k, v);
+    });
+    add(el, Array.prototype.slice.call(arguments, 2));
+    return el;
+  }
+  // append() turns arrays into text, so flatten and skip null ourselves.
+  function add(el, kids) {
+    (kids || []).forEach(function (k) {
+      if (k == null || k === false) return;
+      if (Array.isArray(k)) return add(el, k);
+      el.appendChild(k.nodeType ? k : document.createTextNode(String(k)));
+    });
+    return el;
+  }
+  function fill(el) { el.textContent = ''; return add(el, Array.prototype.slice.call(arguments, 1)); }
+  function $(sel) { return document.querySelector(sel); }
+
+  // ------------------------------------------------------------ dates
+  function dayNum(ymd) { var p = ymd.split('-'); return Date.UTC(+p[0], p[1] - 1, +p[2]) / 86400000; }
+  function fromNum(n) { return new Date(n * 86400000).toISOString().slice(0, 10); }
+  function fmtDate(ymd, withYear) {
+    if (!ymd) return '';
+    var d = new Date(dayNum(ymd) * 86400000);
+    var o = { month: 'short', day: 'numeric', timeZone: 'UTC' };
+    if (withYear) o.year = 'numeric';
+    return d.toLocaleDateString('en-US', o);
+  }
+  function ago(ymd, today) {
+    var n = dayNum(today) - dayNum(ymd);
+    if (n === 0) return 'today';
+    if (n === 1) return 'yesterday';
+    if (n < 0) return 'in ' + (-n) + ' days';
+    if (n < 60) return n + ' days ago';
+    return Math.round(n / 30.4) + ' months ago';
+  }
+  function everyLabel(n) {
+    return ({ 7: 'Weekly', 14: 'Every 2 weeks', 30: 'Monthly', 60: 'Every 2 months', 90: 'Every 90 days', 91: 'Quarterly',
+              182: 'Every 6 months', 365: 'Yearly', 730: 'Every 2 years' })[n] || ('Every ' + n + ' days');
+  }
+  var EVERY_CHOICES = [7, 14, 30, 60, 90, 91, 182, 365, 730];
+
+  /**
+   * Due rules (Code.gs > dueInfo_ uses the same ones):
+   *  - no record yet           -> 'new'  (counts as due, never overdue), unless a start date is set
+   *  - days left <= every/10   -> 'due'  (weekly: on day 7; monthly: 3 days early; yearly: ~5 weeks early)
+   *  - more than every/10 late -> 'overdue' (weekly: day 9+)
+   */
+  var startDate = '';
+  function setStart(d) { startDate = /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : ''; }
+  function taskStatus(every, st, today) {
+    if (!st || !st.d) {
+      // Optional start date (Setup > Tools): checks with no record count from that day instead of all being due.
+      if (!startDate || dayNum(startDate) > dayNum(today)) return { k: 'new', left: 0, next: null };
+      st = { d: startDate };
+    }
+    var left = every - (dayNum(today) - dayNum(st.d));
+    var win = Math.floor(every / 10);
+    var next = fromNum(dayNum(st.d) + every);
+    if (left < -Math.max(1, win)) return { k: 'overdue', left: left, next: next };
+    if (left <= win) return { k: 'due', left: left, next: next };
+    return { k: 'ok', left: left, next: next };
+  }
+  function isDue(s) { return s.k === 'due' || s.k === 'overdue' || s.k === 'new'; }
+
+  /** Every task in a room, in display order: room-type checks first, then each piece of equipment. */
+  function roomTasks(cfg, room) {
+    var groups = [], type = null;
+    (cfg.types || []).forEach(function (t) { if (t.id === room.type) type = t; });
+    if (type) {
+      var list = type.tasks.filter(function (t) { return (room.skip || []).indexOf(t.id) < 0; })
+        .map(function (t) { return { id: room.id + '~' + t.id, name: t.name, every: t.every, note: t.note }; });
+      if (list.length) groups.push({ key: 'room', name: 'Room checks', sub: type.name, tasks: list });
+    }
+    (room.assets || []).forEach(function (a) {
+      groups.push({ key: a.id, name: a.name, details: a.details, tasks: a.tasks.map(function (t) {
+        return { id: t.id, name: t.name, every: t.every, note: t.note };
+      }) });
+    });
+    return groups;
+  }
+  function eachRoom(cfg, fn) {
+    (cfg.buildings || []).forEach(function (b) { b.floors.forEach(function (f) { f.rooms.forEach(function (r) { fn(r, f, b); }); }); });
+  }
+  function counts(cfg, rooms, state, today) {
+    var c = { overdue: 0, due: 0, fresh: 0, total: 0 };
+    rooms.forEach(function (r) {
+      roomTasks(cfg, r).forEach(function (g) { g.tasks.forEach(function (t) {
+        var s = taskStatus(t.every, state[t.id], today);
+        c.total++;
+        if (s.k === 'overdue') c.overdue++; else if (s.k === 'due') c.due++; else if (s.k === 'new') c.fresh++;
+      }); });
+    });
+    return c;
+  }
+
+  // ------------------------------------------------------------ API
+  var PW_KEY = 'tdcFacilitiesPw';
+  function pw() { try { return localStorage.getItem(PW_KEY) || ''; } catch (e) { return ''; } }
+  function setPw(v) { try { if (v) localStorage.setItem(PW_KEY, v); else localStorage.removeItem(PW_KEY); } catch (e) {} }
+
+  function scriptUrl() {
+    var u = window.APP_URL || '';
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(u)) {
+      throw { error: 'no_url', message: 'config.js does not have the Web App address yet. See SETUP.md step 4.' };
+    }
+    return u;
+  }
+
+  var chain = Promise.resolve();
+  /** POST as plain text (no JSON content-type) so the browser skips the CORS preflight Apps Script can't answer.
+   *  Calls run one after another so quick taps save in order. */
+  function post(action, data) {
+    var run = function () {
+      var body = Object.assign({ action: action, pw: pw() }, data || {});
+      var url;
+      try { url = scriptUrl(); } catch (e) { return Promise.reject(e); }
+      return fetch(url, { method: 'POST', body: JSON.stringify(body) })
+        .then(function (r) { return r.json(); }, function () { throw { error: 'offline', message: 'Could not reach the server. Check your signal and try again.' }; })
+        .then(function (res) {
+          if (!res || !res.ok) {
+            if (res && res.error === 'bad_pw') { setPw(''); showLogin(); }
+            throw res || { error: 'server', message: 'Unexpected reply from the server.' };
+          }
+          return res;
+        });
+    };
+    var p = chain.then(run, run);
+    chain = p.catch(function () {});
+    return p;
+  }
+
+  // ------------------------------------------------------------ login
+  var onLoggedIn = null;
+  function requireLogin(cb) {
+    onLoggedIn = cb;
+    if (pw()) cb(); else showLogin();
+  }
+  function showLogin() {
+    if ($('#login')) return;
+    var input = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Password', class: 'input' });
+    var msg = h('p', { class: 'login-msg' });
+    var btn = h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Sign in');
+    var form = h('form', { class: 'login-card', onsubmit: function (e) {
+      e.preventDefault();
+      if (!input.value) return;
+      btn.disabled = true; msg.textContent = '';
+      setPw(input.value);
+      post('login').then(function () {
+        var el = $('#login'); if (el) el.remove();
+        if (onLoggedIn) onLoggedIn();
+      }, function (err) {
+        btn.disabled = false;
+        if (err.error !== 'bad_pw') setPw('');
+        msg.textContent = err.message || 'Could not sign in.';
+      });
+    } },
+      h('img', { src: 'logo-white.png', alt: '', class: 'login-logo' }),
+      h('h1', null, 'District Facilities'),
+      h('p', { class: 'muted-light' }, 'Maintenance checklist'),
+      input, btn, msg);
+    document.body.appendChild(h('div', { id: 'login', class: 'login' }, form));
+    setTimeout(function () { input.focus(); }, 50);
+  }
+  function signOut() { setPw(''); location.reload(); }
+
+  // ------------------------------------------------------------ UI bits
+  var toastTimer;
+  function toast(text, kind) {
+    var t = $('#toast') || document.body.appendChild(h('div', { id: 'toast', class: 'toast' }));
+    t.className = 'toast show ' + (kind || '');
+    t.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = 'toast'; }, kind === 'error' ? 5000 : 2200);
+  }
+  function errMsg(err) { return (err && err.message) || 'Something went wrong.'; }
+
+  /** Bottom sheet / dialog. Returns {close}. */
+  function sheet(title, body, actions) {
+    var back = h('div', { class: 'sheet-back', onclick: function (e) { if (e.target === back) close(); } });
+    var box = h('div', { class: 'sheet', role: 'dialog', 'aria-label': title },
+      h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: function () { close(); } }, '✕')),
+      h('div', { class: 'sheet-body' }, body),
+      actions ? h('div', { class: 'sheet-actions' }, actions) : null);
+    back.appendChild(box);
+    document.body.appendChild(back);
+    document.body.classList.add('noscroll');
+    function close() { back.remove(); if (!document.querySelector('.sheet-back')) document.body.classList.remove('noscroll'); }
+    return { close: close, el: box };
+  }
+  function confirmBox(title, text, okLabel, danger) {
+    return new Promise(function (resolve) {
+      var s = sheet(title, h('p', null, text), [
+        h('button', { class: 'btn', onclick: function () { s.close(); resolve(false); } }, 'Cancel'),
+        h('button', { class: 'btn ' + (danger ? 'btn-danger' : 'btn-primary'), onclick: function () { s.close(); resolve(true); } }, okLabel || 'OK')
+      ]);
+    });
+  }
+
+  // ------------------------------------------------------------ photos
+  /** Shrinks a photo in the browser (max 1400 px, JPEG 0.85) and uploads it. Resolves to the Drive file id. */
+  function uploadPhoto(file) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image(), url = URL.createObjectURL(file);
+      img.onload = function () {
+        var s = Math.min(1, 1400 / Math.max(img.width, img.height));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        var data = c.toDataURL('image/jpeg', 0.85).split(',')[1];
+        post('upload', { name: 'issue', mime: 'image/jpeg', data: data }).then(function (r) { resolve(r.id); }, reject);
+      };
+      img.onerror = function () { reject({ message: 'That file could not be read as a photo.' }); };
+      img.src = url;
+    });
+  }
+  /** Drive image with fallbacks: two fast (unofficial) Google URLs, then the script's own endpoint. */
+  function driveImg(id, cls) {
+    var img = h('img', { class: cls || '', alt: 'Issue photo', loading: 'lazy' });
+    var tries = ['https://lh3.googleusercontent.com/d/' + id + '=w1200', 'https://drive.google.com/thumbnail?id=' + id + '&sz=w1200'];
+    var i = 0;
+    function next() {
+      if (i < tries.length) { img.src = tries[i++]; return; }
+      img.onerror = null;
+      fetch(scriptUrl() + '?action=image&id=' + encodeURIComponent(id)).then(function (r) { return r.json(); }).then(function (r) {
+        if (r.ok) img.src = 'data:' + r.mime + ';base64,' + r.data;
+      }).catch(function () {});
+    }
+    img.onerror = next;
+    next();
+    img.addEventListener('click', function () { if (img.src) window.open(img.src, '_blank'); });
+    return img;
+  }
+  function photoPicker(list) {
+    // list: array that receives uploaded ids
+    var thumbs = h('div', { class: 'thumbs' });
+    var input = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'hidden', onchange: function () {
+      var f = input.files && input.files[0]; if (!f) return;
+      var ph = h('div', { class: 'thumb thumb-loading' }, 'Uploading…');
+      thumbs.appendChild(ph);
+      uploadPhoto(f).then(function (id) { list.push(id); ph.replaceWith(driveImg(id, 'thumb')); },
+        function (err) { ph.remove(); toast(errMsg(err), 'error'); });
+      input.value = '';
+    } });
+    return h('div', { class: 'photo-pick' }, thumbs,
+      h('button', { type: 'button', class: 'btn btn-small', onclick: function () { input.click(); } }, '📷 Add photo'), input);
+  }
+
+  window.App = {
+    h: h, fill: fill, $: $, dayNum: dayNum, fromNum: fromNum, fmtDate: fmtDate, ago: ago, everyLabel: everyLabel, EVERY_CHOICES: EVERY_CHOICES,
+    taskStatus: taskStatus, setStart: setStart, isDue: isDue, roomTasks: roomTasks, eachRoom: eachRoom, counts: counts,
+    post: post, requireLogin: requireLogin, signOut: signOut, toast: toast, errMsg: errMsg, sheet: sheet, confirmBox: confirmBox,
+    uploadPhoto: uploadPhoto, driveImg: driveImg, photoPicker: photoPicker
+  };
+})();
