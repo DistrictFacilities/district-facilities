@@ -24,12 +24,13 @@
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script src="seed.js"></script>
+<script src="guides.js"></script>
 <script>
 (function () {
   'use strict';
   var A = App, h = A.h, fill = A.fill;
   var C = null;            // working copy of the setup
-  var version = 0, dirty = false, tab = 'locations', bIdx = 0;
+  var version = 0, dirty = false, tab = location.hash === '#guides' ? 'guides' : 'locations', bIdx = 0;
   var open = {};           // expanded room/asset ids
   var stateIds = {};       // task ids that have history (warn before deleting)
 
@@ -108,12 +109,12 @@
 
   // ------------------------------------------------------------- render
   function render() {
-    var tabs = h('div', { class: 'tabs ed-tabs' }, [['locations', 'Locations'], ['types', 'Room types'], ['vendors', 'Vendors'], ['tools', 'Tools']].map(function (t) {
+    var tabs = h('div', { class: 'tabs ed-tabs' }, [['locations', 'Locations'], ['types', 'Room types'], ['guides', 'Guides'], ['vendors', 'Vendors'], ['tools', 'Tools']].map(function (t) {
       return h('button', { class: tab === t[0] ? 'on' : '', onclick: function () { tab = t[0]; render(); } }, t[1]);
     }));
     if (!C && tab === 'locations' && !window.SEED) { C = { schema: 1, org: 'The District Church', startDate: '', types: [], buildings: [], vendors: [] }; }
     var body = !C && tab !== 'tools' ? h('div', { class: 'card', style: { padding: '18px' } }, 'Nothing set up yet. Use the Tools tab to load the starter list.')
-      : tab === 'locations' ? renderLocations() : tab === 'types' ? renderTypes() : tab === 'vendors' ? renderVendors() : renderTools();
+      : tab === 'locations' ? renderLocations() : tab === 'types' ? renderTypes() : tab === 'guides' ? renderGuidesEd() : tab === 'vendors' ? renderVendors() : renderTools();
     fill(A.$('#main'), tabs, body);
   }
 
@@ -243,6 +244,65 @@
     ];
   }
 
+  // ------------------------------------------------------------- guides
+  function renderGuidesEd() {
+    var builtIn = window.DEFAULT_GUIDES || [];
+    var custom = Array.isArray(C.guides);
+    var list = custom ? C.guides : clone(builtIn);
+    function adopt() { if (!Array.isArray(C.guides)) C.guides = list; mark(); }
+    var help = h('details', { class: 'card', style: { padding: '12px 14px' } },
+      h('summary', { style: { cursor: 'pointer', fontWeight: 600 } }, 'How to format a guide'),
+      h('div', { class: 'small', style: { marginTop: '8px', lineHeight: 1.6 } },
+        h('div', null, h('span', { class: 'kbd' }, '## Heading'), ' starts a section'),
+        h('div', null, h('span', { class: 'kbd' }, '- Step'), ' a step you can tick off'),
+        h('div', null, h('span', { class: 'kbd' }, '! Warning'), ' shown in red'),
+        h('div', null, h('span', { class: 'kbd' }, '? Confirm'), ' something to confirm or fill in (amber)'),
+        h('div', null, h('span', { class: 'kbd' }, '> Tip'), ' shown as a tip'),
+        h('div', null, 'Any other line is a paragraph. ', h('span', { class: 'kbd' }, '**bold**'), ' and ', h('span', { class: 'kbd' }, '[link](https://…)'), ' work anywhere.')));
+    return [
+      h('p', { class: 'small muted' }, custom ? 'Your edited guides are saved with the setup. Press Save after changes.'
+        : 'These are the built-in guides. Your first edit makes your own copy (press Save to keep it).'),
+      help,
+      list.map(function (g, i) {
+        var linked = h('div', { class: 'chips', style: { marginTop: '6px' } });
+        function drawLinked() {
+          fill(linked, (g.rooms || []).map(function (id) {
+            var x = allRooms().filter(function (y) { return y.r.id === id; })[0];
+            return h('span', { class: 'badge gold', style: { fontSize: '13px', padding: '5px 9px' } }, x ? x.r.name : '(deleted location)', ' ',
+              h('button', { class: 'btn-link', style: { padding: 0, marginLeft: '4px' }, onclick: function () { g.rooms = g.rooms.filter(function (r) { return r !== id; }); adopt(); drawLinked(); } }, '✕'));
+          }));
+        }
+        drawLinked();
+        var addSel = h('select', { onchange: function () {
+          if (!addSel.value) return; g.rooms = g.rooms || [];
+          if (g.rooms.indexOf(addSel.value) < 0) g.rooms.push(addSel.value);
+          addSel.value = ''; adopt(); drawLinked();
+        } }, h('option', { value: '' }, '+ Link a location (shows a guide button there)…'),
+          C.buildings.map(function (b) { return h('optgroup', { label: b.name }, allRooms().filter(function (x) { return x.b === b; }).map(function (x) { return h('option', { value: x.r.id }, x.r.name); })); }));
+        var ta = h('textarea', { style: { minHeight: '360px', fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: '13px', lineHeight: 1.45 },
+          oninput: function (e) { g.text = e.target.value; adopt(); } }, g.text || '');
+        var orig = builtIn.filter(function (d) { return d.id === g.id; })[0];
+        return h('div', { class: 'card', style: { padding: '12px 14px', marginTop: '12px' } },
+          h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+            h('div', { style: { flex: 1 } }, h('input', { class: 'input', value: g.title, placeholder: 'Guide title', oninput: function (e) { g.title = e.target.value; adopt(); } })),
+            mini(list, i, function () {
+              A.confirmBox('Delete "' + g.title + '"?', 'Removes this guide from the Walkthrough after you press Save.', 'Delete', true).then(function (y) { if (y) { list.splice(i, 1); adopt(); render(); } });
+            })),
+          h('label', { class: 'lbl' }, 'Linked locations'), linked, h('div', { style: { marginTop: '6px' } }, addSel),
+          h('label', { class: 'lbl' }, 'Guide text'), ta,
+          h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' } },
+            h('button', { class: 'btn btn-small', onclick: function () { A.sheet(g.title || 'Preview', A.renderGuide({ id: 'preview_' + g.id, text: g.text })); } }, '👁 Preview'),
+            orig ? h('button', { class: 'btn btn-small', onclick: function () {
+              A.confirmBox('Restore the built-in text?', 'Replaces this guide\'s text with the original version. Your edits to it will be lost after you press Save.', 'Restore', true)
+                .then(function (y) { if (y) { g.text = orig.text; adopt(); render(); } });
+            } }, 'Restore built-in text') : null));
+      }),
+      h('div', { style: { margin: '12px 0' } }, h('button', { class: 'btn', onclick: function () {
+        list.push({ id: uid('gd'), title: 'New guide', text: '## First section\n- First step', rooms: [] }); adopt(); render();
+      } }, '+ Guide'))
+    ];
+  }
+
   // ------------------------------------------------------------- vendors
   function renderVendors() {
     return [
@@ -318,6 +378,7 @@
         h('b', null, 'Links to bookmark'),
         h('p', { class: 'small' }, 'Walkthrough: ', h('span', { class: 'kbd' }, base)),
         h('p', { class: 'small' }, 'Issue board: ', h('span', { class: 'kbd' }, base + 'board.html')),
+        h('p', { class: 'small' }, 'Weekly report: ', h('span', { class: 'kbd' }, base + 'report.html')),
         h('p', { class: 'small' }, 'Setup: ', h('span', { class: 'kbd' }, base + 'setup.html')),
         h('p', { class: 'small muted' }, 'On iPhone: Share › Add to Home Screen to open it like an app.')),
       h('p', { style: { textAlign: 'center', marginTop: '18px' } }, h('button', { class: 'btn-link', onclick: A.signOut }, 'Sign out of this device'))

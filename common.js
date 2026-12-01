@@ -263,10 +263,174 @@
       h('button', { type: 'button', class: 'btn btn-small', onclick: function () { input.click(); } }, '📷 Add photo'), input);
   }
 
+  // ------------------------------------------------------------ guides
+  function guidesOf(cfg) { return cfg && Array.isArray(cfg.guides) ? cfg.guides : (window.DEFAULT_GUIDES || []); }
+  /** **bold** and [text](https://url) inside a line. */
+  function inline(text) {
+    var out = [], re = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) out.push(text.slice(last, m.index));
+      out.push(m[1] ? h('b', null, m[1]) : h('a', { href: m[3], target: '_blank', rel: 'noopener' }, m[2]));
+      last = re.lastIndex;
+    }
+    if (last < text.length) out.push(text.slice(last));
+    return out;
+  }
+  /** Turns guide text into sections; steps can be ticked off (kept for this browser tab only). */
+  function renderGuide(g) {
+    var key = 'tdcGuide_' + g.id, ticks = {};
+    try { ticks = JSON.parse(sessionStorage.getItem(key) || '{}'); } catch (e) {}
+    var save = function () { try { sessionStorage.setItem(key, JSON.stringify(ticks)); } catch (e) {} };
+    var sections = [], cur = null, n = 0;
+    String(g.text || '').split('\n').forEach(function (raw) {
+      var line = raw.replace(/\s+$/, '');
+      if (!line.trim()) return;
+      if (/^##\s+/.test(line)) { cur = { title: line.replace(/^##\s+/, ''), items: [] }; sections.push(cur); return; }
+      if (!cur) { cur = { title: '', items: [] }; sections.push(cur); }
+      var m = /^([-!?>])\s+(.*)$/.exec(line);
+      cur.items.push(m ? { kind: m[1], text: m[2], n: m[1] === '-' ? n++ : -1 } : { kind: 'p', text: line, n: -1 });
+    });
+    return sections.map(function (sec) {
+      var steps = sec.items.filter(function (i) { return i.kind === '-'; });
+      var count = h('span', { class: 'gd-count' });
+      function upd() { var d = steps.filter(function (i) { return ticks[i.n]; }).length; count.textContent = steps.length ? d + ' / ' + steps.length : ''; }
+      var body = sec.items.map(function (it) {
+        if (it.kind === '-') {
+          var row = h('label', { class: 'gd-step' + (ticks[it.n] ? ' done' : '') },
+            h('input', { type: 'checkbox', checked: !!ticks[it.n], onchange: function (e) {
+              if (e.target.checked) ticks[it.n] = 1; else delete ticks[it.n];
+              row.classList.toggle('done', e.target.checked); save(); upd();
+            } }), h('span', null, inline(it.text)));
+          return row;
+        }
+        var cls = { '!': 'gd-warn', '?': 'gd-confirm', '>': 'gd-tip', p: 'gd-p' }[it.kind];
+        var label = { '!': '⚠ ', '?': 'Confirm: ', '>': 'Tip: ' }[it.kind] || '';
+        return h('div', { class: cls }, label ? h('b', null, label) : null, inline(it.text));
+      });
+      upd();
+      return h('div', { class: 'card gd-sec' }, sec.title ? h('div', { class: 'gd-head' }, h('b', null, sec.title), count) : null, h('div', { class: 'gd-body' }, body));
+    });
+  }
+  function clearGuideTicks(g) { try { sessionStorage.removeItem('tdcGuide_' + g.id); } catch (e) {} }
+
+  // ------------------------------------------------------------ projects
+  var PSTATUS = ['To do', 'In progress', 'Done'];
+  function isReminder(p, today) { return p.status !== 'Done' && p.remindAfter && p.remindAfter <= today; }
+  function projectSort(today) {
+    return function (a, b) {
+      var ra = isReminder(a, today) ? 0 : 1, rb = isReminder(b, today) ? 0 : 1;
+      var sa = PSTATUS.indexOf(a.status), sb = PSTATUS.indexOf(b.status);
+      return ra - rb || (sb === 1) - (sa === 1) || a.id - b.id;
+    };
+  }
+  /** One project card. opts: {today, onChange(project), showLocation, roomLink} */
+  function projectCard(p, opts) {
+    var rem = isReminder(p, opts.today);
+    var acts = [];
+    if (p.status === 'To do') acts.push(h('button', { class: 'btn btn-small', onclick: function () { upd({ status: 'In progress' }, 'Started'); } }, '▶ Start'));
+    if (p.status !== 'Done') acts.push(h('button', { class: 'btn btn-small btn-ok', onclick: function () { doneSheet(); } }, '✓ Done'));
+    if (p.status === 'Done') acts.push(h('button', { class: 'btn btn-small', onclick: function () { upd({ status: 'To do' }, 'Reopened'); } }, 'Reopen'));
+    acts.push(h('button', { class: 'btn btn-small', onclick: function () { noteSheet(); } }, 'Note / photo'));
+    acts.push(h('button', { class: 'btn btn-small', onclick: function () { projectEditor({ cfg: opts.cfg, project: p }).then(function (np) { if (np) opts.onChange(np); }); } }, 'Edit'));
+    function upd(changes, msg) {
+      return post('projectUpdate', Object.assign({ id: p.id }, changes)).then(function (r) { if (msg) toast(msg); opts.onChange(r.project); },
+        function (err) { toast(errMsg(err), 'error'); });
+    }
+    function doneSheet() {
+      var note = h('input', { class: 'input', placeholder: 'What was done? (optional)' });
+      var photos = [];
+      var s = sheet('Mark project done?', [h('p', null, p.title), note, photoPicker(photos)], [
+        h('button', { class: 'btn', onclick: function () { s.close(); } }, 'Cancel'),
+        h('button', { class: 'btn btn-ok', onclick: function () { s.close(); upd({ status: 'Done', note: note.value.trim(), photos: photos }, '✓ Project done'); } }, '✓ Done')]);
+    }
+    function noteSheet() {
+      var note = h('textarea', { placeholder: 'Progress, materials bought, measurements…' }), photos = [];
+      var s = sheet('Add to project #' + p.id, [note, photoPicker(photos)], [
+        h('button', { class: 'btn', onclick: function () { s.close(); } }, 'Cancel'),
+        h('button', { class: 'btn btn-primary', onclick: function () {
+          s.close(); if (note.value.trim() || photos.length) upd({ note: note.value.trim(), photos: photos }, 'Saved');
+        } }, 'Save')]);
+    }
+    var cls = p.status === 'Done' ? 'p-done' : p.status === 'In progress' ? 'p-prog' : '';
+    return h('div', { class: 'proj ' + cls, id: 'project-' + p.id },
+      h('div', { class: 'ihead' },
+        h('span', { class: 'inum' }, 'P' + p.id),
+        h('span', { class: 'iloc' }, p.title),
+        h('span', { class: 'badge ' + (p.status === 'Done' ? 'ok' : p.status === 'In progress' ? 'prog' : 'new') }, p.status),
+        rem ? h('span', { class: 'badge gold' }, '🔔 Reminder') : null),
+      opts.showLocation !== false ? h('div', { class: 'imeta' },
+        opts.roomLink && p.roomId ? h('a', { href: 'index.html#r=' + encodeURIComponent(p.roomId) }, p.location || p.building) : (p.location || p.building || 'General'),
+        p.item ? ' · ' + p.item : '') : (p.item ? h('div', { class: 'imeta' }, p.item) : null),
+      p.details ? h('div', { class: 'iprob' }, p.details) : null,
+      h('div', { class: 'imeta' }, ['Added ' + fmtDate(p.created, true),
+        p.cost ? 'Materials / cost: ' + p.cost : '',
+        p.remindAfter && p.status !== 'Done' ? (rem ? 'Reminder since ' : 'Reminder on ') + fmtDate(p.remindAfter, true) : '',
+        p.completed ? 'Done ' + fmtDate(p.completed, true) : ''].filter(Boolean).join(' · ')),
+      p.photos && p.photos.length ? h('div', { class: 'thumbs', style: { marginTop: '8px' } }, p.photos.map(function (id) { return driveImg(id, 'thumb'); })) : null,
+      p.updates ? h('div', { class: 'iupd' }, p.updates) : null,
+      h('div', { class: 'iacts' }, acts));
+  }
+  /** Add or edit a project. opts: {cfg, project?, roomId?}. Resolves to the saved project, or null. */
+  function projectEditor(opts) {
+    return new Promise(function (resolve) {
+      var p = opts.project || {}, cfg = opts.cfg, editing = !!opts.project;
+      var roomId = p.roomId || opts.roomId || '';
+      var rooms = []; eachRoom(cfg, function (r, f, b) { rooms.push({ r: r, f: f, b: b }); });
+      var roomSel = h('select', { disabled: editing });
+      var itemSel = h('select');
+      if (!opts.roomId || editing) {
+        roomSel.appendChild(h('option', { value: '' }, '— choose a location —'));
+        cfg.buildings.forEach(function (b) {
+          roomSel.appendChild(h('optgroup', { label: b.name }, rooms.filter(function (x) { return x.b === b; }).map(function (x) {
+            return h('option', { value: x.r.id, selected: x.r.id === roomId }, x.r.name);
+          })));
+        });
+      }
+      function fillItems() {
+        var x = rooms.filter(function (y) { return y.r.id === (roomSel.value || roomId); })[0];
+        fill(itemSel, h('option', { value: '' }, 'Whole location'),
+          x ? x.r.assets.map(function (a) { return h('option', { value: a.id, selected: a.id === p.itemId }, a.name); }) : null);
+      }
+      roomSel.onchange = fillItems; fillItems();
+      var title = h('input', { class: 'input', value: p.title || '', placeholder: 'e.g. Add 1/2 in. grille wire over return' });
+      var details = h('textarea', { placeholder: 'What and why. Sizes, which units, anything you\'ll need to remember.' }, p.details || '');
+      var cost = h('input', { class: 'input', value: p.cost || '', placeholder: 'e.g. 1/2 in. hardware cloth, 2 rolls, ~$40' });
+      var remind = h('input', { class: 'input', type: 'date', value: p.remindAfter || '', style: { maxWidth: '200px' } });
+      var photos = [];
+      var here = opts.roomId && !editing ? rooms.filter(function (y) { return y.r.id === opts.roomId; })[0] : null;
+      var s = sheet(editing ? 'Edit project P' + p.id : 'New project', [
+        here ? h('p', { class: 'muted' }, here.r.name + ' · ' + here.b.name) : [h('label', { class: 'lbl', style: { marginTop: 0 } }, 'Location'), roomSel],
+        h('label', { class: 'lbl' }, 'Equipment / item'), itemSel,
+        h('label', { class: 'lbl' }, 'Project'), title,
+        h('label', { class: 'lbl' }, 'Details'), details,
+        h('label', { class: 'lbl' }, 'Materials / estimated cost (optional)'), cost,
+        h('label', { class: 'lbl' }, 'Remind me after (optional)'),
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, remind,
+          h('button', { type: 'button', class: 'btn-link', onclick: function () { remind.value = ''; } }, 'Clear')),
+        h('p', { class: 'small muted' }, 'Projects never become overdue. A reminder just puts it at the top of the list and in the Monday email from that date on.'),
+        editing ? null : [h('label', { class: 'lbl' }, 'Photo (optional)'), photoPicker(photos)]
+      ], [
+        h('button', { class: 'btn', onclick: function () { s.close(); resolve(null); } }, 'Cancel'),
+        h('button', { class: 'btn btn-primary', onclick: function (e) {
+          var rid = editing ? p.roomId : (opts.roomId || roomSel.value);
+          if (!title.value.trim()) { title.focus(); toast('Give the project a short name', 'error'); return; }
+          if (!editing && !rid) { toast('Choose a location', 'error'); return; }
+          e.target.disabled = true;
+          var data = { title: title.value.trim(), details: details.value.trim(), cost: cost.value.trim(), remindAfter: remind.value || '', itemId: itemSel.value };
+          (editing ? post('projectUpdate', Object.assign({ id: p.id }, data)) : post('projectNew', Object.assign({ roomId: rid, photos: photos }, data)))
+            .then(function (r) { s.close(); toast(editing ? 'Saved' : 'Project P' + r.project.id + ' added'); resolve(r.project); },
+                  function (err) { e.target.disabled = false; toast(errMsg(err), 'error'); });
+        } }, editing ? 'Save' : 'Add project')
+      ]);
+    });
+  }
+
   window.App = {
     h: h, fill: fill, $: $, dayNum: dayNum, fromNum: fromNum, fmtDate: fmtDate, ago: ago, everyLabel: everyLabel, EVERY_CHOICES: EVERY_CHOICES,
     taskStatus: taskStatus, setStart: setStart, isDue: isDue, roomTasks: roomTasks, eachRoom: eachRoom, counts: counts,
     post: post, requireLogin: requireLogin, signOut: signOut, toast: toast, errMsg: errMsg, sheet: sheet, confirmBox: confirmBox,
-    uploadPhoto: uploadPhoto, driveImg: driveImg, photoPicker: photoPicker
+    uploadPhoto: uploadPhoto, driveImg: driveImg, photoPicker: photoPicker,
+    guidesOf: guidesOf, renderGuide: renderGuide, clearGuideTicks: clearGuideTicks,
+    PSTATUS: PSTATUS, isReminder: isReminder, projectSort: projectSort, projectCard: projectCard, projectEditor: projectEditor
   };
 })();

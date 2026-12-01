@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2226">
+<title>Report · District Facilities</title>
+<link rel="icon" href="logo-dark.png">
+<link rel="apple-touch-icon" href="logo-dark.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chips button { font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 999px; border: 1px solid #cfc9be; background: #fff; cursor: pointer; }
+  .chips button.on { background: var(--head); color: #fff; border-color: var(--head); }
+  .range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; font-size: 15px; }
+  .check input { width: 22px; height: 22px; flex: none; margin: 0; }
+  .check small { display: block; color: var(--muted); font-size: 13px; }
+  .steps { margin: 0; padding: 0; list-style: none; font-size: 15px; }
+  .steps li { padding: 6px 0; color: var(--muted); }
+  .steps li.now { color: var(--ink); font-weight: 600; }
+  .steps li.done { color: var(--ok); }
+  .steps li.fail { color: var(--late); }
+  .result { display: grid; gap: 8px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="back" href="index.html" aria-label="Back to walkthrough">‹</a>
+  <div class="title"><b>Facilities report</b><span>Weekly PDF for leadership and your records</span></div>
+  <div class="top-actions"><a class="top-btn gold" href="board.html">Board</a></div>
+</header>
+<main class="wrap" id="main"><div class="loading">Loading…</div></main>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="pdfmake.min.js"></script>
+<script src="vfs_fonts.js"></script>
+<script>
+(function () {
+  'use strict';
+  var A = App, h = A.h, fill = A.fill;
+  var LS = { by: 'tdcReportBy', to: 'tdcReportTo', photos: 'tdcReportPhotos', detail: 'tdcReportDetail', drive: 'tdcReportDrive' };
+  function ls(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  // ------------------------------------------------------------- dates
+  function localToday() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  var TODAY = localToday();
+  function monday(ymd) { var n = A.dayNum(ymd); return A.fromNum(n - ((n + 3) % 7)); }   // day 0 (1970-01-01) was a Thursday
+  var PRESETS = {
+    thisWeek: function () { return [monday(TODAY), TODAY]; },
+    lastWeek: function () { var m = A.dayNum(monday(TODAY)); return [A.fromNum(m - 7), A.fromNum(m - 1)]; },
+    last30: function () { return [A.fromNum(A.dayNum(TODAY) - 29), TODAY]; },
+    lastMonth: function () { var d = new Date(); var f = new Date(d.getFullYear(), d.getMonth() - 1, 1), l = new Date(d.getFullYear(), d.getMonth(), 0);
+      var s = function (x) { return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }; return [s(f), s(l)]; }
+  };
+  var preset = new Date().getDay() === 1 ? 'lastWeek' : 'thisWeek';
+  var range = PRESETS[preset]();
+  function rangeLabel(a, b) {
+    var ya = a.slice(0, 4), yb = b.slice(0, 4);
+    if (a === b) return A.fmtDate(a, true);
+    return A.fmtDate(a, ya !== yb) + ' – ' + A.fmtDate(b, true);
+  }
+
+  // ------------------------------------------------------------- form
+  var byIn, notesIn, toIn, msgIn, cbPhotos, cbDetail, cbDrive, fromIn, toDateIn, chipBox, status;
+  function render() {
+    byIn = h('input', { class: 'input', value: ls(LS.by, 'Bryce Ayers, Facilities') });
+    notesIn = h('textarea', { placeholder: 'Optional. Shown on page 1, e.g. "All restrooms checked. Chapel kitchen faucet replaced Tuesday. Waiting on septic contractor for courtyard panel."' });
+    toIn = h('input', { class: 'input', type: 'email', multiple: true, value: ls(LS.to, ''), placeholder: 'name@thedistrictchurch.com, another@…' });
+    msgIn = h('input', { class: 'input', placeholder: 'Message (optional)' });
+    cbPhotos = h('input', { type: 'checkbox', checked: ls(LS.photos, '1') === '1' });
+    cbDetail = h('input', { type: 'checkbox', checked: ls(LS.detail, '1') === '1' });
+    cbDrive = h('input', { type: 'checkbox', checked: ls(LS.drive, '1') === '1' });
+    fromIn = h('input', { class: 'input', type: 'date', value: range[0], max: TODAY, onchange: function () { preset = ''; drawChips(); } });
+    toDateIn = h('input', { class: 'input', type: 'date', value: range[1], max: TODAY, onchange: function () { preset = ''; drawChips(); } });
+    chipBox = h('div', { class: 'chips' });
+    drawChips();
+    status = h('div');
+    fill(A.$('#main'),
+      h('div', { class: 'card', style: { padding: '14px' } },
+        h('label', { class: 'lbl', style: { marginTop: 0 } }, 'Period'), chipBox,
+        h('div', { class: 'range' }, h('div', null, h('div', { class: 'small muted' }, 'From'), fromIn), h('div', null, h('div', { class: 'small muted' }, 'To'), toDateIn)),
+        h('label', { class: 'lbl' }, 'Prepared by'), byIn,
+        h('label', { class: 'lbl' }, 'Highlights for leadership'), notesIn,
+        h('label', { class: 'lbl' }, 'Include'),
+        h('label', { class: 'check' }, cbPhotos, h('span', null, 'Issue photos', h('small', null, 'Small photos next to each problem'))),
+        h('label', { class: 'check' }, cbDetail, h('span', null, 'Location detail', h('small', null, 'Every location checked, with any problems, skips and notes'))),
+        h('label', { class: 'lbl' }, 'After it\'s made'),
+        h('label', { class: 'check' }, cbDrive, h('span', null, 'Save a copy to Google Drive', h('small', null, '"District Facilities - Reports" folder in the facilities account'))),
+        h('label', { class: 'lbl' }, 'Email it to (optional)'), toIn,
+        h('div', { style: { height: '8px' } }), msgIn,
+        h('button', { class: 'btn btn-gold btn-block', style: { marginTop: '16px' }, onclick: run }, 'Create report')),
+      status);
+  }
+  function drawChips() {
+    fill(chipBox, [['thisWeek', 'This week'], ['lastWeek', 'Last week'], ['lastMonth', 'Last month'], ['last30', 'Last 30 days']].map(function (p) {
+      return h('button', { type: 'button', class: preset === p[0] ? 'on' : '', onclick: function () {
+        preset = p[0]; var r = PRESETS[p[0]](); fromIn.value = r[0]; toDateIn.value = r[1]; drawChips();
+      } }, p[1]);
+    }));
+  }
+
+  // ------------------------------------------------------------- run
+  var stepsEl;
+  function step(text) {
+    var li = h('li', { class: 'now' }, text);
+    Array.prototype.forEach.call(stepsEl.children, function (x) { if (x.className === 'now') x.className = 'done'; });
+    stepsEl.appendChild(li);
+    return li;
+  }
+  function run(e) {
+    var from = fromIn.value, to = toDateIn.value;
+    if (!from || !to || from > to) { A.toast('Pick a valid date range', 'error'); return; }
+    var emailTo = toIn.value.trim();
+    lsSet(LS.by, byIn.value.trim()); lsSet(LS.to, emailTo);
+    lsSet(LS.photos, cbPhotos.checked ? '1' : '0'); lsSet(LS.detail, cbDetail.checked ? '1' : '0'); lsSet(LS.drive, cbDrive.checked ? '1' : '0');
+    var btn = e.target; btn.disabled = true;
+    stepsEl = h('ul', { class: 'steps' });
+    fill(status, h('div', { class: 'card', style: { padding: '14px', marginTop: '12px' } }, stepsEl));
+    var opts = { from: from, to: to, by: byIn.value.trim(), notes: notesIn.value.trim(), photos: cbPhotos.checked, detail: cbDetail.checked };
+    var R, fileName = 'Facilities Report ' + rangeLabel(from, to).replace(/[–,]/g, function (c) { return c === '–' ? '-' : ''; });
+    step('Gathering checks and issues…');
+    A.post('report', { from: from, to: to }).then(function (res) {
+      R = res;
+      if (!R.config) throw { message: 'No buildings are set up yet.' };
+      A.setStart(R.config.startDate);
+      return opts.photos ? step('Loading photos…') && loadPhotos(R.issues) : {};
+    }).then(function (photos) {
+      return logoData().then(function (logo) { step('Building the PDF…'); return buildDoc(R, opts, photos, logo); });
+    }).then(function (doc) {
+      return new Promise(function (resolve) { var pdf = pdfMake.createPdf(doc); pdf.getBlob(function (blob) { resolve(blob); }); });
+    }).then(function (blob) {
+      var out = { blob: blob };
+      if (!cbDrive.checked && !emailTo) return out;
+      step(cbDrive.checked && emailTo ? 'Saving to Drive and emailing…' : cbDrive.checked ? 'Saving to Drive…' : 'Emailing…');
+      return blobB64(blob).then(function (b64) {
+        return A.post('saveReport', { name: fileName, data: b64, save: cbDrive.checked, emailTo: emailTo,
+          subject: 'Facilities report: ' + rangeLabel(from, to), message: msgIn.value.trim() });
+      }).then(function (r) { out.saved = r; return out; });
+    }).then(function (out) {
+      Array.prototype.forEach.call(stepsEl.children, function (x) { x.className = 'done'; });
+      showResult(out, fileName);
+    }).catch(function (err) {
+      var li = stepsEl.lastChild; if (li) li.className = 'fail';
+      stepsEl.appendChild(h('li', { class: 'fail' }, A.errMsg(err)));
+    }).finally(function () { btn.disabled = false; });
+  }
+
+  function showResult(out, fileName) {
+    var url = URL.createObjectURL(out.blob);
+    var file = null;
+    try { file = new File([out.blob], fileName + '.pdf', { type: 'application/pdf' }); } catch (e) {}
+    var canShare = file && navigator.canShare && navigator.canShare({ files: [file] });
+    status.appendChild(h('div', { class: 'card', style: { padding: '14px', marginTop: '12px' } },
+      h('b', null, '✓ Report ready'),
+      h('div', { class: 'small muted', style: { marginTop: '4px' } }, fileName + '.pdf · ' + Math.max(1, Math.round(out.blob.size / 1024)) + ' KB'),
+      out.saved && out.saved.url ? h('div', { class: 'small', style: { marginTop: '6px' } }, 'Saved to Drive: ', h('a', { href: out.saved.url, target: '_blank', rel: 'noopener' }, 'open copy')) : null,
+      out.saved && out.saved.emailed ? h('div', { class: 'small', style: { marginTop: '4px' } }, 'Emailed to ' + out.saved.emailed + (out.saved.emailed > 1 ? ' people' : ' person') + '.') : null,
+      h('div', { class: 'result' },
+        h('a', { class: 'btn btn-primary', href: url, target: '_blank', rel: 'noopener' }, 'Open PDF'),
+        canShare ? h('button', { class: 'btn', onclick: function () { navigator.share({ files: [file], title: fileName }).catch(function () {}); } }, 'Share…') : null,
+        h('a', { class: 'btn', href: url, download: fileName + '.pdf' }, 'Download'))));
+  }
+
+  function blobB64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result).split(',')[1]); };
+      r.onerror = reject; r.readAsDataURL(blob);
+    });
+  }
+  function shrink(dataUrl, max, quality) {
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () {
+        var s = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', quality || 0.72));
+      };
+      img.onerror = function () { resolve(null); };
+      img.src = dataUrl;
+    });
+  }
+  function logoData() {
+    return fetch('logo-dark.png').then(function (r) { return r.blob(); }).then(function (b) {
+      return new Promise(function (res) { var fr = new FileReader(); fr.onload = function () { res(fr.result); }; fr.onerror = function () { res(null); }; fr.readAsDataURL(b); });
+    }).catch(function () { return null; });
+  }
+  /** Photos come through the script's own image endpoint (the only route that always works), then get shrunk. */
+  function loadPhotos(issues) {
+    var ids = [];
+    issues.forEach(function (i) { (i.photos || []).slice(0, 2).forEach(function (p) { if (ids.length < 24) ids.push(p); }); });
+    var out = {};
+    return ids.reduce(function (p, id) {
+      return p.then(function () {
+        return fetch(window.APP_URL + '?action=image&id=' + encodeURIComponent(id)).then(function (r) { return r.json(); }).then(function (r) {
+          if (!r.ok) return;
+          return shrink('data:' + r.mime + ';base64,' + r.data, 420).then(function (d) { if (d) out[id] = d; });
+        }).catch(function () {});
+      });
+    }, Promise.resolve()).then(function () { return out; });
+  }
+
+  // ------------------------------------------------------------- the PDF
+  var C = { ink: '#1d1f22', ink2: '#454a51', muted: '#6b7078', line: '#dcd7cd', soft: '#f6f3ee', gold: '#b08a17', goldSoft: '#f6edcf',
+            ok: '#2e7d4f', okSoft: '#e1f1e6', due: '#a8680a', dueSoft: '#fdf0cf', late: '#b3352a', lateSoft: '#fbe3e0', newC: '#5d6d7e' };
+
+  function buildDoc(R, o, photos, logo) {
+    var cfg = R.config, today = R.asOf || R.today, state = R.state;
+    var typeName = {}; cfg.types.forEach(function (t) { typeName[t.id] = t.name; });
+
+    // --- every task, with where it lives and its status as of today
+    var tasks = [], byId = {};
+    cfg.buildings.forEach(function (b) { b.floors.forEach(function (f) { f.rooms.forEach(function (r) {
+      A.roomTasks(cfg, r).forEach(function (g) { g.tasks.forEach(function (t) {
+        var s = A.taskStatus(t.every, state[t.id], today);
+        var x = { id: t.id, name: t.name, every: t.every, item: g.key === 'room' ? '' : g.name, room: r, roomName: r.name, floor: f.name, building: b.name, s: s };
+        tasks.push(x); byId[t.id] = x;
+      }); });
+    }); }); });
+
+    var log = R.log;
+    var counts = { ok: 0, issue: 0, skip: 0 };
+    log.forEach(function (e) { if (e.r === 'OK') counts.ok++; else if (e.r === 'Issue') counts.issue++; else counts.skip++; });
+    var doneInRange = {}; log.forEach(function (e) { doneInRange[e.t] = true; });
+    var roomsVisited = {}; log.forEach(function (e) { var x = byId[e.t]; roomsVisited[x ? x.room.id : e.b + '|' + e.room] = true; });
+    var inRange = function (d) { return d && d >= R.from && d <= R.to; };
+    var newIss = R.issues.filter(function (i) { return inRange(i.opened); });
+    var fixedIss = R.issues.filter(function (i) { return i.status === 'Fixed' && inRange(i.closed); });
+    var openIss = R.issues.filter(function (i) { return i.status !== 'Fixed'; });
+    var overdue = tasks.filter(function (t) { return t.s.k === 'overdue'; });
+
+    // --- styles & helpers
+    var cell = function (text, extra) { return Object.assign({ text: text == null ? '' : String(text) }, extra || {}); };
+    var head = function (text, align) { return { text: text, style: 'th', alignment: align || 'left' }; };
+    var tableLayout = {
+      hLineWidth: function (i, node) { return i === 0 || i === node.table.body.length ? 0 : (i === 1 ? 1 : 0.5); },
+      vLineWidth: function () { return 0; },
+      hLineColor: function (i) { return i === 1 ? C.ink : C.line; },
+      paddingTop: function () { return 4; }, paddingBottom: function () { return 4; },
+      paddingLeft: function (i) { return i === 0 ? 0 : 6; }, paddingRight: function (i, node) { return i === node.table.widths.length - 1 ? 0 : 6; }
+    };
+    var section = function (title, sub) {
+      return { headlineLevel: 1, margin: [0, 18, 0, 8], stack: [
+        { text: title.toUpperCase(), style: 'h2' },
+        sub ? { text: sub, style: 'note', margin: [0, 2, 0, 0] } : null,
+        { canvas: [{ type: 'line', x1: 0, y1: 4, x2: 532, y2: 4, lineWidth: 1.2, lineColor: C.gold }] }
+      ].filter(Boolean) };
+    };
+    var pct = function (a, b) { return b ? Math.round(100 * a / b) + '%' : '–'; };
+    var num = function (n, color) { return { text: String(n), color: n ? color : C.muted, bold: !!n }; };
+
+    // --- page 1: header block
+    var content = [];
+    content.push({ columns: [
+      logo ? { image: logo, width: 46, margin: [0, 2, 0, 0] } : { text: '' },
+      { width: '*', margin: [12, 0, 0, 0], stack: [
+        { text: 'WEEKLY FACILITIES REPORT', style: 'kicker' },
+        { text: cfg.org || 'The District Church', style: 'h1' },
+        { text: rangeLabel(R.from, R.to), style: 'range' }
+      ] },
+      { width: 'auto', alignment: 'right', margin: [0, 6, 0, 0], stack: [
+        o.by ? { text: 'Prepared by', style: 'label' } : null, o.by ? { text: o.by, style: 'small', bold: true } : null,
+        { text: 'Status as of', style: 'label', margin: [0, 6, 0, 0] }, { text: A.fmtDate(today, true), style: 'small', bold: true }
+      ].filter(Boolean) }
+    ] });
+    content.push({ canvas: [{ type: 'rect', x: 0, y: 10, w: 532, h: 3, color: C.gold }], margin: [0, 0, 0, 12] });
+
+    // KPI tiles
+    var tile = function (n, label, color) {
+      return { stack: [{ text: String(n), fontSize: 22, bold: true, color: color || C.ink }, { text: label, style: 'label', margin: [0, 1, 0, 0] }],
+               fillColor: C.soft, margin: [8, 7, 8, 7] };
+    };
+    content.push({ table: { widths: ['*', '*', '*', '*', '*', '*'], body: [[
+      tile(log.length, 'Checks logged'), tile(Object.keys(roomsVisited).length, 'Locations checked'),
+      tile(counts.issue + newIss.filter(function (i) { return !i.taskId; }).length, 'Problems found', counts.issue ? C.late : C.ink),
+      tile(fixedIss.length, 'Issues fixed', fixedIss.length ? C.ok : C.ink),
+      tile(openIss.length, 'Open issues', openIss.length ? C.due : C.ink),
+      tile(overdue.length, 'Overdue checks', overdue.length ? C.late : C.ink)
+    ]] }, layout: { hLineWidth: function () { return 0; }, vLineWidth: function (i) { return i > 0 && i < 6 ? 4 : 0; }, vLineColor: function () { return '#ffffff'; },
+                     paddingLeft: function () { return 0; }, paddingRight: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } } });
+
+    if (o.notes) {
+      content.push(section('Highlights'));
+      content.push({ text: o.notes, style: 'body' });
+    }
+
+    // Schedule status
+    var cad = {};
+    tasks.forEach(function (t) {
+      var c = cad[t.every] || (cad[t.every] = { every: t.every, total: 0, done: 0, ok: 0, due: 0, overdue: 0, fresh: 0 });
+      c.total++; if (doneInRange[t.id]) c.done++;
+      if (t.s.k === 'ok') c.ok++; else if (t.s.k === 'due') c.due++; else if (t.s.k === 'overdue') c.overdue++; else c.fresh++;
+    });
+    var cads = Object.keys(cad).map(function (k) { return cad[k]; }).sort(function (a, b) { return a.every - b.every; });
+    var tot = cads.reduce(function (s, c) { ['total', 'done', 'ok', 'due', 'overdue', 'fresh'].forEach(function (k) { s[k] += c[k]; }); return s; }, { total: 0, done: 0, ok: 0, due: 0, overdue: 0, fresh: 0 });
+    var showFresh = tot.fresh > 0;
+    var cadHead = [head('Schedule'), head('Checks', 'right'), head('Done this period', 'right'), head('Current', 'right'), head('Due now', 'right'), head('Overdue', 'right')];
+    if (showFresh) cadHead.push(head('No record', 'right'));
+    var cadRow = function (label, c, bold) {
+      var row = [cell(label, { bold: bold }), cell(c.total, { alignment: 'right', bold: bold }), cell(c.done, { alignment: 'right', bold: bold }),
+        { text: c.ok + '  (' + pct(c.ok, c.total) + ')', alignment: 'right', color: C.ok, bold: bold },
+        Object.assign(num(c.due, C.due), { alignment: 'right' }), Object.assign(num(c.overdue, C.late), { alignment: 'right' })];
+      if (showFresh) row.push(Object.assign(num(c.fresh, C.newC), { alignment: 'right' }));
+      return row;
+    };
+    content.push(section('Schedule status', 'Every scheduled check, grouped by how often it repeats. "Current" means done within its cycle.'));
+    content.push({ table: { headerRows: 1, widths: showFresh ? ['*', 44, 64, 62, 46, 46, 50] : ['*', 50, 74, 72, 56, 56],
+      body: [cadHead].concat(cads.map(function (c) { return cadRow(A.everyLabel(c.every), c); }), [cadRow('All checks', tot, true)]) },
+      layout: tableLayout, style: 'table' });
+
+    // By building
+    var bRows = cfg.buildings.map(function (b) {
+      var bt = tasks.filter(function (t) { return t.building === b.name; });
+      var bl = log.filter(function (e) { return e.b === b.name; });
+      var cur = bt.filter(function (t) { return t.s.k === 'ok'; }).length;
+      var bOpen = openIss.filter(function (i) { return i.building === b.name; }).length;
+      return [cell(b.name, { bold: true }), cell(bl.length, { alignment: 'right' }),
+        Object.assign(num(bl.filter(function (e) { return e.r === 'Issue'; }).length, C.late), { alignment: 'right' }),
+        cell(pct(cur, bt.length), { alignment: 'right' }),
+        Object.assign(num(bt.filter(function (t) { return t.s.k === 'overdue'; }).length, C.late), { alignment: 'right' }),
+        Object.assign(num(bOpen, C.due), { alignment: 'right' })];
+    });
+    content.push(section('By building'));
+    content.push({ table: { headerRows: 1, widths: ['*', 56, 56, 56, 56, 56],
+      body: [[head('Building / area'), head('Logged', 'right'), head('Problems', 'right'), head('Current', 'right'), head('Overdue', 'right'), head('Open issues', 'right')]].concat(bRows) },
+      layout: tableLayout, style: 'table' });
+
+    // Issues
+    var issueBlock = function (i) {
+      var pr = i.priority === 'Urgent' ? { text: '  URGENT', color: C.late, bold: true, fontSize: 8 } : i.priority === 'Low' ? { text: '  Low priority', color: C.muted, fontSize: 8 } : '';
+      var statusColor = i.status === 'Fixed' ? C.ok : i.status === 'Open' ? C.late : C.due;
+      var age = A.dayNum(i.closed || today) - A.dayNum(i.opened || today);
+      var meta = ['Opened ' + A.fmtDate(i.opened, true)];
+      if (i.closed) meta.push('Fixed ' + A.fmtDate(i.closed, true));
+      else meta.push(age + ' day' + (age === 1 ? '' : 's') + ' open');
+      if (i.vendor) meta.push('Vendor: ' + i.vendor);
+      // Show the written notes; status, priority and vendor changes are already in the line above.
+      var updates = String(i.updates || '').split('\n').filter(function (l) { return l && !/^\S+\s+(Status|Priority|Vendor):/.test(l); });
+      var pics = (i.photos || []).map(function (p) { return photos && photos[p]; }).filter(Boolean).slice(0, 2);
+      var textStack = [
+        { text: [{ text: '#' + i.id + '  ', color: C.muted, bold: true }, { text: i.location || i.building || 'General', bold: true }, pr] },
+        { text: [i.building, i.item].filter(function (x) { return x && x !== i.location; }).join(' · '), style: 'note' },
+        { text: i.problem, margin: [0, 3, 0, 2] },
+        { text: [{ text: i.status, color: statusColor, bold: true }, { text: '  ·  ' + meta.join('  ·  '), color: C.muted }], fontSize: 8.5 },
+        updates.length ? { text: updates.slice(-3).join('\n'), style: 'note', margin: [0, 3, 0, 0] } : null
+      ].filter(Boolean);
+      return { unbreakable: true, margin: [0, 0, 0, 8], table: { widths: [3, '*'].concat(pics.length ? [pics.length * 76] : []), body: [[
+        { text: '', fillColor: statusColor },
+        { stack: textStack, margin: [6, 2, 0, 2] }
+      ].concat(pics.length ? [{ columns: pics.map(function (p) { return { image: p, fit: [72, 72] }; }), columnGap: 4, margin: [0, 2, 0, 0] }] : [])] },
+        layout: { hLineWidth: function () { return 0; }, vLineWidth: function () { return 0; }, paddingLeft: function () { return 0; }, paddingRight: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } } };
+    };
+    content.push(section('Issues', newIss.length + ' found · ' + fixedIss.length + ' fixed in this period · ' + openIss.length + ' open as of ' + A.fmtDate(R.today)));
+    var issueGroups = [
+      ['Found this period', newIss],
+      ['Fixed this period', fixedIss.filter(function (i) { return newIss.indexOf(i) < 0; })],
+      ['Still open from before', openIss.filter(function (i) { return newIss.indexOf(i) < 0; })]
+    ];
+    var anyIssue = false;
+    issueGroups.forEach(function (g) {
+      if (!g[1].length) return;
+      anyIssue = true;
+      content.push({ text: g[0], style: 'h3', headlineLevel: 1 });
+      g[1].sort(function (a, b) { return (a.priority === 'Urgent' ? 0 : 1) - (b.priority === 'Urgent' ? 0 : 1) || a.id - b.id; }).forEach(function (i) { content.push(issueBlock(i)); });
+    });
+    if (!anyIssue) content.push({ text: 'No issues opened, fixed or outstanding in this period.', style: 'body', color: C.ok });
+
+    // Coming up
+    var soon = tasks.filter(function (t) { return t.every > 7 && t.s.k === 'ok' && t.s.left <= 7; })
+      .concat(tasks.filter(function (t) { return t.every > 7 && (t.s.k === 'due'); }))
+      .sort(function (a, b) { return a.s.left - b.s.left; });
+    var weeklyCount = tasks.filter(function (t) { return t.every <= 7; }).length;
+    var taskLine = function (t) { return [cell(t.roomName, { bold: true }), cell((t.item ? t.item + ': ' : '') + t.name), cell(A.everyLabel(t.every), { color: C.muted }),
+      t.s.k === 'overdue' ? { text: (-t.s.left) + ' days overdue', color: C.late, bold: true, alignment: 'right' }
+        : t.s.left <= 0 ? { text: 'Due now', color: C.due, bold: true, alignment: 'right' } : { text: A.fmtDate(t.s.next), alignment: 'right' }]; };
+    content.push(section('Coming up', 'Overdue checks, plus monthly, quarterly and yearly checks due within 7 days of ' + A.fmtDate(today) + '. The ' + weeklyCount + ' weekly checks repeat every week.'));
+    var upRows = overdue.slice().sort(function (a, b) { return a.s.left - b.s.left; }).concat(soon.filter(function (t) { return t.s.k !== 'overdue'; }));
+    if (upRows.length) {
+      var shown = upRows.slice(0, 45);
+      content.push({ table: { headerRows: 1, dontBreakRows: true, widths: [130, '*', 70, 74],
+        body: [[head('Location'), head('Check'), head('Schedule'), head('Due', 'right')]].concat(shown.map(taskLine)) }, layout: tableLayout, style: 'table' });
+      if (upRows.length > shown.length) content.push({ text: '…and ' + (upRows.length - shown.length) + ' more. See the Board or Walkthrough for the full list.', style: 'note', margin: [0, 4, 0, 0] });
+    } else content.push({ text: 'Nothing overdue, and no monthly or longer checks come due in the next week.', style: 'body', color: C.ok });
+
+    // Projects
+    var projs = R.projects || [];
+    if (projs.length) {
+      var doneP = projs.filter(function (p) { return p.status === 'Done' && inRange(p.completed); });
+      var progP = projs.filter(function (p) { return p.status === 'In progress'; });
+      var todoP = projs.filter(function (p) { return p.status === 'To do'; });
+      content.push(section('Projects', 'Improvements planned or under way. Projects have no due date and are never overdue.'));
+      var pRow = function (p) {
+        var lastNote = String(p.updates || '').split('\n').filter(function (l) { return l && !/^\S+\s+Status:/.test(l); }).slice(-1)[0];
+        var rem = p.status !== 'Done' && p.remindAfter && p.remindAfter <= R.today;
+        return [
+          { text: 'P' + p.id, color: C.muted, bold: true },
+          { stack: [{ text: p.location || p.building || 'General', bold: true }, p.item ? { text: p.item, style: 'note' } : null].filter(Boolean) },
+          { stack: [{ text: p.title, bold: true }, p.details ? { text: p.details, color: C.ink2, margin: [0, 1, 0, 0] } : null,
+                    lastNote ? { text: lastNote, style: 'note', italics: true, margin: [0, 2, 0, 0] } : null].filter(Boolean) },
+          { stack: [
+            { text: p.status === 'Done' ? 'Done ' + A.fmtDate(p.completed) : p.status, bold: true, color: p.status === 'Done' ? C.ok : p.status === 'In progress' ? '#2d5a8a' : C.ink2 },
+            rem ? { text: 'Reminder since ' + A.fmtDate(p.remindAfter), style: 'note', color: C.gold } : null,
+            p.cost ? { text: p.cost, style: 'note' } : null,
+            { text: 'Added ' + A.fmtDate(p.created, true), style: 'note' }].filter(Boolean) }
+        ];
+      };
+      [['Completed this period', doneP], ['In progress', progP], ['To do', todoP]].forEach(function (g) {
+        if (!g[1].length) return;
+        content.push({ text: g[0] + ' (' + g[1].length + ')', style: 'h3', headlineLevel: 1 });
+        content.push({ table: { headerRows: 1, dontBreakRows: true, widths: [24, 120, '*', 104],
+          body: [[head(''), head('Location'), head('Project'), head('Status')]].concat(g[1].sort(function (a, b) { return a.id - b.id; }).map(pRow)) },
+          layout: tableLayout, style: 'table', margin: [0, 0, 0, 6] });
+      });
+    }
+
+    // Location detail
+    if (o.detail) {
+      content.push(section('Location detail', 'Every location checked ' + rangeLabel(R.from, R.to) + '. Problems, skips and notes are listed under each location.'));
+      cfg.buildings.forEach(function (b) {
+        var rows = [], notVisited = [], curFloor = null;
+        b.floors.forEach(function (f) { f.rooms.forEach(function (r) {
+          var ids = {}; A.roomTasks(cfg, r).forEach(function (g) { g.tasks.forEach(function (t) { ids[t.id] = true; }); });
+          var entries = log.filter(function (e) { return ids[e.t]; });
+          if (!entries.length) {
+            var dueHere = tasks.filter(function (t) { return t.room === r && (t.s.k === 'due' || t.s.k === 'overdue'); }).length;
+            if (Object.keys(ids).length) notVisited.push(r.name + (dueHere ? ' (' + dueHere + ' due)' : ''));
+            return;
+          }
+          var ok = entries.filter(function (e) { return e.r === 'OK'; }).length, bad = entries.filter(function (e) { return e.r === 'Issue'; }), sk = entries.filter(function (e) { return e.r === 'Skipped'; });
+          var summary = [{ text: ok + ' OK', color: C.ok }];
+          if (bad.length) summary.push({ text: '  ' + bad.length + ' problem' + (bad.length > 1 ? 's' : ''), color: C.late, bold: true });
+          if (sk.length) summary.push({ text: '  ' + sk.length + ' skipped', color: C.muted });
+          var notes = entries.filter(function (e) { return e.r !== 'OK' || e.n; }).map(function (e) {
+            var label = (e.item && e.item !== 'Room checks' ? e.item + ': ' : '') + e.task;
+            var tag = e.r === 'Issue' ? { text: 'Problem' + (e.i ? ' #' + e.i : '') + ': ', color: C.late, bold: true } : e.r === 'Skipped' ? { text: 'Skipped: ', color: C.muted, bold: true } : { text: 'Note: ', color: C.ink2, bold: true };
+            return { text: [tag, label, e.n ? { text: ' — ' + e.n, italics: true, color: C.ink2 } : ''], fontSize: 8.5, margin: [0, 1, 0, 0] };
+          });
+          var dates = entries.map(function (e) { return e.d; }).sort();
+          if (curFloor !== f.name) {
+            curFloor = f.name;
+            rows.push([{ text: f.name.toUpperCase(), colSpan: 3, fontSize: 7, bold: true, color: C.muted, characterSpacing: 0.8, fillColor: C.soft, margin: [4, 0, 0, 0] }, '', '']);
+          }
+          rows.push([
+            { text: r.name, bold: true },
+            { text: dates[0] === dates[dates.length - 1] ? A.fmtDate(dates[0]) : A.fmtDate(dates[0]) + '–' + A.fmtDate(dates[dates.length - 1]), color: C.ink2 },
+            { stack: [{ text: summary }].concat(notes) }
+          ]);
+        }); });
+        if (!rows.length && !notVisited.length) return;
+        content.push({ text: b.name, style: 'h3', margin: [0, 10, 0, 4], headlineLevel: 1 });
+        if (rows.length) content.push({ table: { headerRows: 1, dontBreakRows: true, widths: [170, 62, '*'], body: [[head('Location'), head('Checked'), head('Result')]].concat(rows) },
+          layout: Object.assign({}, tableLayout, { paddingTop: function () { return 2.5; }, paddingBottom: function () { return 2.5; } }), style: 'table' });
+        if (notVisited.length) content.push({ text: [{ text: 'Not checked this period: ', bold: true, color: C.ink2 }, notVisited.join(', ')], style: 'note', margin: [0, 4, 0, 0] });
+      });
+    }
+
+    var footerLabel = (cfg.org || 'The District Church') + '  ·  Facilities report  ·  ' + rangeLabel(R.from, R.to);
+    return {
+      pageSize: 'LETTER', pageMargins: [40, 44, 40, 46],
+      // Never leave a heading stranded at the bottom of a page.
+      pageBreakBefore: function (node) { return node.headlineLevel === 1 && node.startPosition && node.startPosition.verticalRatio > 0.8; },
+      info: { title: 'Facilities Report ' + rangeLabel(R.from, R.to), author: o.by || 'District Facilities', subject: 'Weekly facilities report' },
+      header: function (page) { return page === 1 ? null : { text: footerLabel, style: 'running', margin: [40, 20, 40, 0] }; },
+      footer: function (page, pages) { return { columns: [{ text: 'Generated ' + A.fmtDate(R.today, true) + (o.by ? ' by ' + o.by : ''), style: 'running' }, { text: 'Page ' + page + ' of ' + pages, alignment: 'right', style: 'running' }], margin: [40, 14, 40, 0] }; },
+      content: content,
+      defaultStyle: { font: 'Roboto', fontSize: 9.5, color: C.ink, lineHeight: 1.15 },
+      styles: {
+        kicker: { fontSize: 8, bold: true, color: C.gold, characterSpacing: 1.5 },
+        h1: { fontSize: 20, bold: true, margin: [0, 1, 0, 0] },
+        range: { fontSize: 11, color: C.ink2 },
+        h2: { fontSize: 10, bold: true, color: C.ink, characterSpacing: 1.2 },
+        h3: { fontSize: 10.5, bold: true, color: C.ink2, margin: [0, 6, 0, 5] },
+        th: { fontSize: 8, bold: true, color: C.ink2 },
+        label: { fontSize: 7.5, color: C.muted },
+        small: { fontSize: 9 },
+        note: { fontSize: 8.5, color: C.muted },
+        body: { fontSize: 10 },
+        table: { fontSize: 9 },
+        running: { fontSize: 7.5, color: C.muted }
+      }
+    };
+  }
+
+  A.requireLogin(render);
+})();
+</script>
+</body>
+</html>

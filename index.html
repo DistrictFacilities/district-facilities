@@ -17,6 +17,7 @@
 
 <script src="config.js"></script>
 <script src="common.js"></script>
+<script src="guides.js"></script>
 <script>
 (function () {
   'use strict';
@@ -106,7 +107,78 @@
     var hash = location.hash.slice(1), m;
     if ((m = /^r=(.+)$/.exec(hash))) return renderRoom(decodeURIComponent(m[1]));
     if ((m = /^b=(.+)$/.exec(hash))) return renderBuilding(decodeURIComponent(m[1]));
+    if ((m = /^g=(.+)$/.exec(hash))) return renderGuideView(decodeURIComponent(m[1]));
+    if (hash === 'guides') return renderGuides();
+    if (hash === 'projects') return renderProjects();
     renderHome();
+  }
+
+  function openProjects() { return (D.projects || []).filter(function (p) { return p.status !== 'Done'; }); }
+  function homeTabs(active) {
+    var open = openProjects(), rem = open.filter(function (p) { return A.isReminder(p, D.today); }).length;
+    return h('div', { class: 'hometabs' },
+      h('a', { href: '#', class: active === 'loc' ? 'on' : '' }, 'Locations'),
+      h('a', { href: '#guides', class: active === 'guides' ? 'on' : '' }, 'Guides'),
+      h('a', { href: '#projects', class: active === 'proj' ? 'on' : '' }, 'Projects',
+        open.length ? h('span', { class: 'n' }, ' ' + open.length + (rem ? ' · 🔔' + rem : '')) : null));
+  }
+
+  // ------------------------------------------------------------- guides
+  function guideRoomNames(g) {
+    return (g.rooms || []).map(function (id) { var f = findRoom(id); return f ? f.x.r : null; }).filter(Boolean);
+  }
+  function renderGuides() {
+    top({ title: 'Guides', sub: 'Step-by-step procedures' });
+    bottom(null);
+    var gs = A.guidesOf(D.config);
+    fill(A.$('#main'), homeTabs('guides'),
+      h('div', { class: 'card' }, gs.length ? gs.map(function (g) {
+        var rooms = guideRoomNames(g);
+        return h('a', { class: 'row', href: '#g=' + encodeURIComponent(g.id) },
+          h('div', { class: 'grow' }, h('div', { class: 'name' }, '📘 ' + g.title),
+            rooms.length ? h('div', { class: 'sub' }, rooms.map(function (r) { return r.name; }).join(' · ')) : null),
+          h('span', { class: 'chev' }, '›'));
+      }) : h('div', { class: 'empty' }, 'No guides yet. Add one in Setup › Guides.')),
+      h('p', { class: 'small muted', style: { textAlign: 'center', marginTop: '14px' } }, 'Edit guides or add new ones in ', h('a', { href: 'setup.html#guides' }, 'Setup › Guides'), '.'));
+  }
+  function renderGuideView(id) {
+    var g = A.guidesOf(D.config).filter(function (x) { return x.id === id; })[0];
+    if (!g) { location.hash = 'guides'; return; }
+    top({ title: g.title, sub: 'Guide · tick steps as you go', back: '#guides' });
+    var rooms = guideRoomNames(g);
+    fill(A.$('#main'),
+      rooms.length ? h('div', { class: 'small muted', style: { marginBottom: '8px' } }, 'Log checks in: ',
+        rooms.map(function (r, i) { return [i ? ' · ' : '', h('a', { href: '#r=' + encodeURIComponent(r.id) }, r.name)]; })) : null,
+      A.renderGuide(g));
+    bottom([h('button', { class: 'btn', onclick: function () { A.clearGuideTicks(g); render(); A.toast('Ticks cleared'); } }, 'Clear ticks'),
+            h('a', { class: 'btn btn-primary', href: '#guides' }, 'All guides')]);
+  }
+
+  // ------------------------------------------------------------- projects
+  function projectChanged(np) {
+    var found = false;
+    D.projects = (D.projects || []).map(function (p) { if (p.id === np.id) { found = true; return np; } return p; });
+    if (!found) D.projects.push(np);
+    render();
+  }
+  function renderProjects() {
+    top({ title: 'Projects', sub: 'Improvements to get to · never overdue' });
+    var open = openProjects().slice().sort(A.projectSort(D.today));
+    var groups = [
+      ['🔔 Reminders', open.filter(function (p) { return A.isReminder(p, D.today); })],
+      ['In progress', open.filter(function (p) { return !A.isReminder(p, D.today) && p.status === 'In progress'; })],
+      ['To do', open.filter(function (p) { return !A.isReminder(p, D.today) && p.status === 'To do'; })]
+    ];
+    fill(A.$('#main'), homeTabs('proj'),
+      open.length ? groups.map(function (g) {
+        if (!g[1].length) return null;
+        return [h('h2', { class: 'section' }, g[0] + ' · ' + g[1].length),
+          h('div', { class: 'card' }, g[1].map(function (p) { return A.projectCard(p, { today: D.today, cfg: D.config, onChange: projectChanged, roomLink: true }); }))];
+      }) : h('div', { class: 'card' }, h('div', { class: 'empty' }, 'No open projects. Add one here or from any location.')),
+      h('p', { class: 'small muted', style: { textAlign: 'center', marginTop: '14px' } }, 'Finished projects are on the ', h('a', { href: 'board.html#projects' }, 'Board'), '.'));
+    bottom([h('button', { class: 'btn btn-primary', onclick: function () {
+      A.projectEditor({ cfg: D.config }).then(function (np) { if (np) projectChanged(np); });
+    } }, '🛠 New project')]);
   }
 
   function renderEmpty() {
@@ -142,12 +214,16 @@
       }) : h('div', { class: 'empty' }, 'No matches')));
     }
 
+    var openP = openProjects(), remP = openP.filter(function (p) { return A.isReminder(p, D.today); }).length;
     fill(A.$('#main'),
+      homeTabs('loc'),
       dateBar(),
       h('div', { class: 'tiles' },
         h('a', { class: 'tile late', href: 'board.html#overdue' }, h('b', null, c.overdue), h('span', null, 'Overdue')),
         h('div', { class: 'tile due' }, h('b', null, c.due + c.fresh), h('span', null, 'Due now' + (c.fresh ? ' (' + c.fresh + ' no record)' : ''))),
         h('a', { class: 'tile iss', href: 'board.html' }, h('b', null, openIss), h('span', null, 'Open issues'))),
+      remP ? h('a', { class: 'proj-line', href: '#projects' }, '🔔 ' + remP + ' project reminder' + (remP > 1 ? 's' : '') + ' · ' + openP.length + ' open project' + (openP.length > 1 ? 's' : '') + ' ›') : null,
+      h('a', { class: 'btn btn-block', href: 'report.html', style: { marginTop: '12px' } }, '📄 Create weekly report (PDF)'),
       h('div', { style: { marginTop: '14px' } }, search, results),
       h('h2', { class: 'section' }, 'Buildings & grounds'),
       h('div', { class: 'card' }, D.config.buildings.map(function (b) {
@@ -214,16 +290,22 @@
         rows);
     });
 
+    var guides = A.guidesOf(D.config).filter(function (g) { return (g.rooms || []).indexOf(r.id) >= 0; });
+    var projHere = openProjects().filter(function (p) { return p.roomId === r.id; }).sort(A.projectSort(D.today));
     fill(A.$('#main'),
       dateBar(),
+      guides.map(function (g) { return h('a', { class: 'guide-link', href: '#g=' + encodeURIComponent(g.id) }, '📘', h('span', { style: { flex: 1 } }, g.title + ' guide'), '›'); }),
       r.notes ? h('div', { class: 'room-notes' }, r.notes) : null,
       totalTasks ? h('div', { class: 'toggle' },
         h('button', { class: showAll ? '' : 'on', onclick: function () { showAll = false; render(); } }, 'Due now'),
         h('button', { class: showAll ? 'on' : '', onclick: function () { showAll = true; render(); } }, 'All checks (' + totalTasks + ')')) : null,
       shown ? cards : h('div', { class: 'card' }, h('div', { class: 'empty' },
         totalTasks ? [h('b', null, '✓ Nothing due here'), 'Everything in this location is current.'] : 'No checks set up for this location yet. Add some in Setup.')),
-      h('div', { style: { textAlign: 'center', margin: '16px 0' } },
-        h('button', { class: 'btn', onclick: function () { otherProblem(x); } }, '⚠ Report another problem here')));
+      projHere.length ? [h('h2', { class: 'section' }, 'Projects here · ' + projHere.length),
+        h('div', { class: 'card' }, projHere.map(function (p) { return A.projectCard(p, { today: D.today, cfg: D.config, onChange: projectChanged, showLocation: false }); }))] : null,
+      h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap', margin: '16px 0' } },
+        h('button', { class: 'btn', onclick: function () { otherProblem(x); } }, '⚠ Report a problem'),
+        h('button', { class: 'btn', onclick: function () { A.projectEditor({ cfg: D.config, roomId: r.id }).then(function (np) { if (np) projectChanged(np); }); } }, '🛠 Add project')));
 
     var prev = found.all[found.at - 1], next = found.all[found.at + 1];
     bottom([

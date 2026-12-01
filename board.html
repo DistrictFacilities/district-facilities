@@ -24,12 +24,13 @@
 (function () {
   'use strict';
   var A = App, h = A.h, fill = A.fill;
-  var D = null, issues = [], tab = 'open', focusId = 0, loadedAt = 0;
+  var D = null, issues = [], projects = [], tab = 'open', focusId = 0, loadedAt = 0;
   var TABS = [
     { key: 'overdue', label: 'Overdue checks' },
     { key: 'open', label: 'Open', status: 'Open' },
     { key: 'waiting', label: 'Waiting on vendor', status: 'Waiting on vendor' },
-    { key: 'fixed', label: 'Fixed (90 days)', status: 'Fixed' }
+    { key: 'fixed', label: 'Fixed (90 days)', status: 'Fixed' },
+    { key: 'projects', label: 'Projects' }
   ];
 
   function readHash() {
@@ -42,8 +43,8 @@
 
   function load(quiet) {
     if (!quiet) fill(A.$('#main'), h('div', { class: 'loading' }, 'Loading…'));
-    return Promise.all([A.post('load'), A.post('issues', { fixedDays: 90 })]).then(function (r) {
-      D = r[0]; issues = r[1].issues; loadedAt = Date.now();
+    return Promise.all([A.post('load'), A.post('issues', { fixedDays: 90 }), A.post('projects', { doneDays: 90 })]).then(function (r) {
+      D = r[0]; issues = r[1].issues; projects = r[2].projects; loadedAt = Date.now();
       A.setStart(D.config && D.config.startDate);
       if (focusId && !tab) {
         var f = issues.filter(function (i) { return i.id === focusId; })[0];
@@ -82,8 +83,13 @@
     var od = overdueList();
     var n = { overdue: od.length };
     TABS.forEach(function (t) { if (t.status) n[t.key] = issues.filter(function (i) { return i.status === t.status; }).length; });
+    n.projects = projects.filter(function (p) { return p.status !== 'Done'; }).length;
+    var nb = A.$('#newBtn');
+    nb.textContent = tab === 'projects' ? '🛠 New project' : '⚠ New issue';
+    nb.className = tab === 'projects' ? 'btn btn-primary' : 'btn btn-danger';
     var body;
     if (tab === 'overdue') body = renderOverdue(od);
+    else if (tab === 'projects') body = renderProjects();
     else {
       var st = TABS.filter(function (t) { return t.key === tab; })[0] || TABS[1];
       var list = issues.filter(function (i) { return i.status === st.status; });
@@ -105,6 +111,28 @@
       var el = document.getElementById('issue-' + focusId);
       if (el) { el.scrollIntoView({ block: 'center' }); el.style.background = '#fff8e1'; }
     }
+  }
+
+  function projectChanged(np) {
+    var found = false;
+    projects = projects.map(function (p) { if (p.id === np.id) { found = true; return np; } return p; });
+    if (!found) projects.push(np);
+    render();
+  }
+  function renderProjects() {
+    var sorted = projects.slice().sort(A.projectSort(D.today));
+    var groups = [
+      ['🔔 Reminders', sorted.filter(function (p) { return A.isReminder(p, D.today); })],
+      ['In progress', sorted.filter(function (p) { return !A.isReminder(p, D.today) && p.status === 'In progress'; })],
+      ['To do', sorted.filter(function (p) { return !A.isReminder(p, D.today) && p.status === 'To do'; })],
+      ['Done (last 90 days)', sorted.filter(function (p) { return p.status === 'Done'; }).sort(function (a, b) { return (b.completed || '').localeCompare(a.completed || ''); })]
+    ];
+    if (!projects.length) return h('div', { class: 'card' }, h('div', { class: 'empty' }, 'No projects yet. Add one with the button below, or from any location in the Walkthrough.'));
+    return groups.map(function (g) {
+      if (!g[1].length) return null;
+      return [h('h2', { class: 'section' }, g[0] + ' · ' + g[1].length),
+        h('div', { class: 'card' }, g[1].map(function (p) { return A.projectCard(p, { today: D.today, cfg: D.config, onChange: projectChanged, roomLink: true }); }))];
+    });
   }
 
   function renderOverdue(od) {
@@ -245,7 +273,10 @@
       } }, 'Log issue')
     ]);
   }
-  A.$('#newBtn').addEventListener('click', newIssue);
+  A.$('#newBtn').addEventListener('click', function () {
+    if (tab === 'projects') { if (D && D.config) A.projectEditor({ cfg: D.config }).then(function (np) { if (np) projectChanged(np); }); }
+    else newIssue();
+  });
 
   A.requireLogin(function () { load(); });
 })();
